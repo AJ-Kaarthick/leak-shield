@@ -5,6 +5,14 @@
   "version": "1.0.0",
   "publisher": "ajkaarthick",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AJ-Kaarthick/leak-shield.git"
+  },
+  "bugs": {
+    "url": "https://github.com/AJ-Kaarthick/leak-shield/issues"
+  },
+  "homepage": "https://github.com/AJ-Kaarthick/leak-shield",
   "engines": {
     "vscode": "^1.85.0"
   },

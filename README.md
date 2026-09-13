@@ -1,124 +1,137 @@
 # Leak Shield 🛡️
 
-**Leak Shield** is a local, privacy-first VS Code extension designed to detect sensitive secrets, API keys, private keys, tokens, and database credentials before they are committed or leaked.
+**Leak Shield** is a local, privacy-first VS Code extension that scans source code and configuration files to detect credentials, API keys, private keys, tokens, and database secrets before they are committed or leaked.
 
 ---
 
 ## Why Leak Shield?
 
-Accidental credential exposure remains one of the most common and costly security mistakes in software development. Many existing scanning tools either rely on remote cloud APIs (which paradoxically send your proprietary source code to external servers), require cumbersome CI/CD integrations, or flood developers with noisy false positives.
+Accidental credential exposure is one of the most common and costly security mistakes in software development. Many existing scanning tools rely on remote cloud APIs (which paradoxically transmit your source code to external servers), require complex CI/CD configurations, or produce overwhelming false positives.
 
-**Leak Shield was built on three core tenets:**
-1. **100% Local & Private**: Absolutely no telemetry, no cloud analysis, no network calls, and no storage of secrets.
-2. **Low False Positives**: Heuristics prioritize high confidence over noisy guesswork. Obvious placeholders (`your-api-key`, `changeme`, `placeholder`, `test`) and standard code tokens are suppressed.
-3. **Responsive Developer Experience**: Non-intrusive diagnostics directly inside your editor with instant debounced updates as you type.
+**Leak Shield is built on three core principles:**
+1. **100% Local & Private**: Operates entirely offline with zero telemetry, zero network calls, and no secret storage.
+2. **Low False Positives**: Focuses on high-confidence patterns and uses Shannon entropy heuristics alongside strict suppression for common placeholders (`your-api-key`, `changeme`, `test`, `dummy`).
+3. **Seamless In-Editor Experience**: Runs automatically as you code, presenting findings via native VS Code diagnostics, hovers, and quick-fixes.
 
 ---
 
-## Key Features
+## How It Works: The Automatic Workflow
 
-- **Native Diagnostics**: Clear warnings with masked previews (e.g. `AKIA...****...PLE`) indicating the line and character range of detected secrets.
-- **Deep Code Insight & Hovers**: Hover over any highlighted secret to inspect finding metadata, confidence levels, and specific remediation advice without exposing the raw secret.
-- **Quick-Fix Code Actions**:
-  - `Explain finding`: View detailed categorization, Shannon entropy, and safe remediation guidance.
-  - `Ignore line`: Insert an inline ignore comment (`// leak-shield-ignore` or `# leak-shield-ignore`) with one click.
-- **Workspace & File Commands**: Scan your active file or entire workspace on demand.
-- **Safe Filtering**: Automatically skips binary files, minified bundles, lockfiles, huge files (configurable limit), and ignored directories (`node_modules`, `.git`, `dist`, etc.).
-- **Extensible**: Add custom organizational regex patterns via VS Code settings.
+> 💡 **You do NOT need to repeatedly open the Command Palette.**  
+> Leak Shield is designed to operate passively in the background without interrupting your workflow.
+
+The primary workflow is fully automatic:
+
+```
+1. Open / Edit / Save a File
+           │
+           ▼
+2. Automatic Background Scan (Debounced)
+           │
+           ▼
+3. Native Diagnostics Appear (Squiggly Underlines & Problems Panel)
+           │
+           ▼
+4. Hover to Inspect (Safe Redacted Preview & Remediation Advice)
+           │
+           ▼
+5. Apply Quick Fix (Explain Finding or Add Inline Ignore Comment)
+```
+
+1. **Automatic Scanning**: Whenever you open, edit, or save a supported file, Leak Shield automatically scans the content.
+2. **Clear Diagnostics**: Detected secrets are underlined directly in the editor and listed in the VS Code **Problems** tab with masked previews (e.g. `AKIA...****...PLE`).
+3. **Informative Hovers**: Hovering over any flagged range displays a markdown tooltip with finding details, confidence level, entropy rating, and remediation advice.
+4. **Quick-Fix Code Actions**: Click the lightbulb (or press `Cmd+.` / `Ctrl+.`) to:
+   - **Explain Finding**: Open a safe dialog summarizing the finding and remediation steps.
+   - **Ignore Line**: Insert a language-appropriate ignore comment (`// leak-shield-ignore` or `# leak-shield-ignore`).
+
+*Command Palette commands (`Scan Workspace`, `Scan Current File`, `Clear Diagnostics`) are available whenever you need manual or workspace-wide controls.*
 
 ---
 
 ## Supported Detections
 
-Leak Shield includes built-in deterministic detectors for high-value credentials:
+Leak Shield includes deterministic detectors for high-risk credentials:
 
-| Category | Detector | Description / Formats |
+| Category | Detector | Recognized Formats / Patterns |
 | :--- | :--- | :--- |
-| **Cloud Providers** | **AWS Credentials** | AWS Access Key IDs (`AKIA...`, `ASIA...`, `ABIA...`, `ACCA...`) and paired Secret Access Keys |
+| **Cloud Providers** | **AWS Credentials** | Access Key IDs (`AKIA...`, `ASIA...`, `ABIA...`, `ACCA...`) and paired Secret Access Keys |
 | | **Google Cloud** | Google Cloud API Keys (`AIza...`) |
-| **Version Control** | **GitHub Tokens** | Classic Personal Access Tokens (`ghp_...`), Fine-Grained PATs (`github_pat_...`), OAuth (`gho_...`), User/Server (`ghu_...`, `ghs_...`), and Refresh tokens (`ghr_...`) |
-| **Cryptography** | **Private Keys** | PEM and OpenSSH private key blocks (`RSA`, `DSA`, `EC`, `OPENSSH`, `PGP`, `ENCRYPTED`), including escaped strings in JSON |
+| **Version Control** | **GitHub Tokens** | Classic PATs (`ghp_...`), Fine-Grained PATs (`github_pat_...`), OAuth tokens (`gho_...`), User/Server tokens (`ghu_...`, `ghs_...`), and Refresh tokens (`ghr_...`) |
+| **Cryptography** | **Private Keys** | PEM and OpenSSH private key blocks (`RSA`, `DSA`, `EC`, `OPENSSH`, `PGP`, `ENCRYPTED`), including JSON-escaped strings |
 | **SaaS & Services** | **Stripe** | Live Secret Keys (`sk_live_...`), Restricted Keys (`rk_live_...`), and Webhook Secrets (`whsec_...`) |
 | | **Slack** | Bot Tokens (`xoxb-...`) and User Tokens (`xoxp-...`) |
 | | **Email & SMS** | SendGrid API Keys (`SG....`) and Twilio API Keys (`SK...`) |
 | | **AI Platforms** | OpenAI API Keys (`sk-...`) and Anthropic API Keys (`sk-ant-...`) |
-| | **Package Registries**| NPM Access Tokens (`npm_...`) and PyPI API Tokens (`pypi-...`) |
-| **Authentication** | **JSON Web Tokens (JWT)**| Valid 3-segment base64url JWTs with valid JSON headers (`eyJ...`) |
-| **Databases** | **Database URLs** | URIs containing embedded passwords (`postgres://`, `mysql://`, `mongodb://`, `redis://`, `amqp://`) |
-| **Generic Heuristics**| **Generic Credential Assignments** | Variable assignments (`API_KEY = "..."`, `SECRET = "..."`, `token: "..."`) filtered via Shannon entropy and placeholder suppression |
-| **Custom Rules** | **Custom Patterns** | User-defined regex patterns configured in settings |
+| | **Package Registries** | NPM Access Tokens (`npm_...`) and PyPI API Tokens (`pypi-...`) |
+| **Authentication** | **JSON Web Tokens (JWT)** | Valid 3-segment base64url tokens with verified JSON algorithm headers (`eyJ...`) |
+| **Databases** | **Database URLs** | URIs with embedded passwords (`postgres://`, `mysql://`, `mongodb://`, `redis://`, `amqp://`) |
+| **Generic Heuristics** | **Generic Secret Assignments** | Variable assignments (`API_KEY = "..."`, `SECRET = "..."`, `token: "..."`) validated with Shannon entropy ($\ge 3.2$ bits/char) and placeholder filtering |
+| **Custom Rules** | **Custom Patterns** | User-defined regular expressions configured in settings |
 
 ---
 
 ## Supported File Types
 
-Leak Shield is syntax-agnostic and supports scanning across standard text and source files, including:
-- JavaScript / TypeScript / JSX / TSX
-- Python
-- Go
-- Rust
-- Java / Kotlin
-- C / C++ / C#
-- JSON / YAML / TOML / XML
-- Shell scripts (Bash, Zsh, Sh)
-- Markdown & Plaintext
-- Configuration & template files
+Leak Shield is syntax-independent and scans all standard text and source files:
+- **Languages**: JavaScript, TypeScript, Python, Go, Rust, Java, Kotlin, C, C++, C#, Ruby, PHP, Shell (Bash/Zsh/Sh)
+- **Configuration & Data**: JSON, YAML, TOML, XML, Markdown, Plaintext, `.env` templates
 
-*Binary files (executables, images, audio, video, archives, compiled bytecode) and files exceeding the size limit are automatically bypassed.*
+*Binary files (images, archives, compiled executables, fonts, bytecode) and files exceeding the size limit are automatically skipped.*
 
 ---
 
 ## Privacy & Security Guarantees
 
-Leak Shield is built with strict privacy and security invariants:
-- **No Network Requests**: Zero external HTTP, WebSocket, or DNS requests. Works entirely offline in air-gapped environments.
-- **No Telemetry or Tracking**: No analytics, tracking pixels, or metrics collection.
-- **No Secret Storage**: Detected secret values are never saved to disk, temp files, state stores, or the clipboard.
-- **Always Masked in Diagnostics**: Secret values are redacted in diagnostics, logs, hovers, and inspection dialogs (e.g. `AKIA...****...PLE`).
-- **Workspace Boundary Safety**: Recursive scans stay strictly within the opened workspace and will not follow symlinks outside the workspace.
-- **No Arbitrary Execution**: Never invokes external shell scripts or user-supplied binaries.
+Leak Shield was designed from the ground up to guarantee strict privacy:
+- **Zero Network Access**: No HTTP, WebSocket, DNS, or external API calls. Works completely offline in air-gapped environments.
+- **No Telemetry**: No analytics, telemetry events, tracking pixels, or diagnostic phone-homes.
+- **No Secret Storage**: Raw secrets are never saved to disk, temp directories, workspace storage, or the clipboard.
+- **Redaction Everywhere**: Diagnostics, hovers, status bars, and inspection dialogs mask secret values (e.g. `AKIA...****...PLE` or `postgres://user:****@host:5432/db`).
+- **Workspace Boundary Enforcement**: Directory scans strictly respect the workspace boundary and will not follow symlinks outside the project root.
+- **No Shell Execution**: Does not execute shell commands or arbitrary external scripts.
 
 ---
 
 ## Commands
 
-Access these commands via the VS Code Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`):
+Access manual controls via the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`):
 
-- `Leak Shield: Scan Current File` — Scans the active editor document and updates diagnostics.
-- `Leak Shield: Scan Workspace` — Performs a full workspace scan with progress reporting and cancellation.
-- `Leak Shield: Clear Diagnostics` — Clears all active Leak Shield diagnostics.
-- `Leak Shield: Explain Finding` — Displays a safe inspection panel explaining the selected finding and recommended remediation steps.
+- **Leak Shield: Scan Current File** (`leak-shield.scanCurrentFile`) — Forces an immediate scan of the active document.
+- **Leak Shield: Scan Workspace** (`leak-shield.scanWorkspace`) — Performs a full workspace scan with progress reporting and cancellation support.
+- **Leak Shield: Clear Diagnostics** (`leak-shield.clearDiagnostics`) — Clears all active Leak Shield diagnostics.
+- **Leak Shield: Explain Finding** (`leak-shield.explainFinding`) — Opens safe finding details for the secret at cursor position or active file.
 
 ---
 
 ## Configuration
 
-Customize Leak Shield via VS Code Settings (`leakShield.*`):
+Customize behavior in VS Code Settings (`leakShield.*`):
 
 | Setting | Default | Description |
 | :--- | :--- | :--- |
-| `leakShield.enabled` | `true` | Enable or disable all secret scanning. |
-| `leakShield.scanOnSave` | `true` | Automatically scan files upon saving. |
-| `leakShield.scanOnChange` | `true` | Debounced live scanning while editing active documents. |
-| `leakShield.scanOnOpen` | `true` | Automatically scan files when opened in editor. |
-| `leakShield.debounceDelayMs` | `350` | Milliseconds to wait after keystrokes before triggering scan. |
+| `leakShield.enabled` | `true` | Enable or disable all Leak Shield scanning. |
+| `leakShield.scanOnSave` | `true` | Automatically scan documents upon saving. |
+| `leakShield.scanOnChange` | `true` | Debounced scanning as you edit in the active editor. |
+| `leakShield.scanOnOpen` | `true` | Automatically scan documents when opened. |
+| `leakShield.debounceDelayMs` | `350` | Keystroke debounce delay (ms) before triggering live scan. |
 | `leakShield.severity` | `"warning"` | Diagnostic severity: `"warning"`, `"error"`, or `"information"`. |
 | `leakShield.maxFileSizeKB` | `2048` | Maximum file size in KB to scan (default 2 MB). |
-| `leakShield.minEntropy` | `3.2` | Minimum Shannon entropy required for generic secret heuristics. |
-| `leakShield.ignoredPatterns` | `[...]` | Glob patterns for paths to exclude (e.g. `node_modules`, `dist`). |
-| `leakShield.customPatterns` | `[]` | Array of custom regex objects for organization-specific tokens. |
+| `leakShield.minEntropy` | `3.2` | Shannon entropy threshold for generic secret heuristics. |
+| `leakShield.ignoredPatterns` | `[...]` | Glob patterns for paths to exclude (e.g. `node_modules`, `dist`, `.git`). |
+| `leakShield.customPatterns` | `[]` | Array of custom regex patterns for proprietary tokens. |
 
-### Example Custom Pattern Configuration
+### Example: Custom Pattern Configuration
 
 ```json
 {
   "leakShield.customPatterns": [
     {
-      "id": "acme-corp-token",
-      "name": "ACME Internal Service Key",
-      "regex": "acme_sec_[0-9a-zA-Z]{32}",
+      "id": "corp-api-key",
+      "name": "Acme Internal Token",
+      "regex": "acme_token_[0-9a-zA-Z]{32}",
       "confidence": "high",
-      "description": "Internal ACME microservice authorization token."
+      "description": "Internal Acme microservice authentication key."
     }
   ]
 }
@@ -129,13 +142,13 @@ Customize Leak Shield via VS Code Settings (`leakShield.*`):
 ## Ignoring Findings
 
 ### Line-Level Ignore
-Append `// leak-shield-ignore` or `# leak-shield-ignore` to any flagged line:
+Append `// leak-shield-ignore` or `# leak-shield-ignore` to any line:
 ```typescript
 const testKey = "AKIAIOSFODNN7EXAMPLE"; // leak-shield-ignore
 ```
 
 ### File-Level Ignore
-Add `// leak-shield-ignore-file` or `# leak-shield-ignore-file` to the first few lines of a file to bypass scanning for that entire file:
+Add `// leak-shield-ignore-file` or `# leak-shield-ignore-file` at the top of a file to bypass scanning for that entire file:
 ```typescript
 // leak-shield-ignore-file
 ```
@@ -144,19 +157,12 @@ Add `// leak-shield-ignore-file` or `# leak-shield-ignore-file` to the first few
 
 ## Examples (Using Synthetic Credentials)
 
-> **Note:** All credential examples below are synthetic, invalid test strings.
+> **Note:** All examples below use fake synthetic strings.
 
 ### AWS Access Key ID
 ```typescript
 // Flagged: Possible AWS Access Key ID detected [HIGH confidence]
 const awsKey = "AKIAIOSFODNN7EXAMPLE";
-```
-
-### GitHub Fine-Grained Token
-```python
-# Flagged: Possible GitHub Fine-Grained Personal Access Token detected [HIGH confidence]
-# Example: github_pat_<22 chars>_<59 chars>
-GITHUB_PAT = "github_pat_11AAAA...<59 chars redacted>..."
 ```
 
 ### Database URL with Password
@@ -165,9 +171,9 @@ GITHUB_PAT = "github_pat_11AAAA...<59 chars redacted>..."
 const dbUrl = "postgres://appuser:SecretPass123456@db.internal:5432/production";
 ```
 
-### Non-Flagged Placeholders (Low False-Positive Philosophy)
+### Suppressed Placeholders (Low False-Positive Philosophy)
 ```typescript
-// NOT flagged: Recognized placeholder values are suppressed
+// NOT flagged: Known non-secret placeholders are automatically suppressed
 const key1 = "your-api-key";
 const key2 = "changeme";
 const key3 = "placeholder";
@@ -176,13 +182,56 @@ const key4 = "YOUR_API_KEY";
 
 ---
 
+## Installation
+
+### From VS Code Marketplace
+Search for **Leak Shield** in the Extensions view (`Ctrl+Shift+X` / `Cmd+Shift+X`) and click **Install**.
+
+### From VSIX
+1. Download `leak-shield-1.0.0.vsix` from the [Releases](https://github.com/AJ-Kaarthick/leak-shield/releases) page.
+2. In VS Code, run `Extensions: Install from VSIX...` from the Command Palette and select the downloaded file.
+
+---
+
+## Development & Testing
+
+```bash
+# Clone the repository
+git clone https://github.com/AJ-Kaarthick/leak-shield.git
+cd leak-shield
+
+# Install dependencies
+npm install
+
+# Run unit and integration tests
+npm test
+
+# Type-check TypeScript
+npm run typecheck
+
+# Build production bundle with esbuild
+npm run build
+
+# Package extension into VSIX
+npm run package
+```
+
+---
+
 ## Limitations & Disclaimer
 
-- **Heuristic Nature**: Leak Shield utilizes static regex patterns, Shannon entropy analysis, and semantic heuristics. It **does not guarantee** that all secrets will be found, nor does it guarantee that flagged strings are active or valid on external services.
-- **Defense in Depth**: Leak Shield is designed as a developer-side safety net to catch mistakes early. It should complement—not replace—pre-commit hooks, secret rotation policies, branch protection rules, and enterprise secret scanning.
+- **Heuristic Nature**: Leak Shield uses deterministic regex patterns, Shannon entropy heuristics, and syntactic checks. It **does not guarantee** that all secrets will be caught, nor does it verify if a detected secret is active on external services.
+- **Defense in Depth**: Leak Shield serves as an in-editor developer safety net. It should be used alongside pre-commit hooks, secret rotation policies, and CI/CD secret scanning.
+
+---
+
+## Issues & Feedback
+
+Found a bug or have a suggestion? Please open an issue on GitHub:  
+👉 [https://github.com/AJ-Kaarthick/leak-shield/issues](https://github.com/AJ-Kaarthick/leak-shield/issues)
 
 ---
 
 ## License
 
-MIT © [ajkaarthick](https://github.com/ajkaarthick)
+[MIT](LICENSE) © [ajkaarthick](https://github.com/AJ-Kaarthick)
