@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="images/icon.png" alt="Leak Shield Icon" width="128" height="128" />
+</p>
+
 # Leak Shield 🛡️
 
 **Leak Shield** is a local, privacy-first VS Code extension that scans source code and configuration files to detect credentials, API keys, private keys, tokens, and database secrets before they are committed or leaked.

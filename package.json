@@ -2,9 +2,14 @@
   "name": "leak-shield",
   "displayName": "Leak Shield",
   "description": "Privacy-first, local secret scanner that detects credentials, API keys, and sensitive tokens in your code before they leak.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "ajkaarthick",
   "license": "MIT",
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#0d1527",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/AJ-Kaarthick/leak-shield.git"

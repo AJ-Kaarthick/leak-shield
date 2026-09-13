@@ -5,6 +5,15 @@ All notable changes to the "leak-shield" extension will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-09-13
+
+### Added
+- **Official Extension Icon**: Custom high-resolution shield icon featuring modern security aesthetics, subtle cyan/emerald neon accents, central lock, and code bracket motifs.
+- **Marketplace Branding**: Dark theme gallery banner (`#0d1527`) for polished Visual Studio Code Marketplace presentation.
+
+### Changed
+- **Documentation**: Enhanced README visual header and presentation for Marketplace and GitHub.
+
 ## [1.0.0] - 2026-09-13
 
 ### Initial Release
