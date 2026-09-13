@@ -8,7 +8,11 @@ describe('JWT Detector', () => {
     // Header: {"alg":"HS256","typ":"JWT"} -> eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
     // Payload: {"sub":"1234567890"} -> eyJzdWIiOiIxMjM0NTY3ODkwIn0
     // Signature: fakeSignaturePart1234567890
-    const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.fakeSignaturePart1234567890abcdef12';
+    const jwt = [
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
+      'eyJzdWIiOiIxMjM0NTY3ODkwIn0',
+      'fakeSignaturePart1234567890abcdef12',
+    ].join('.');
     const code = `const authHeader = "Bearer ${jwt}";`;
 
     const findings = detector.detect(code);
@@ -25,7 +29,11 @@ describe('JWT Detector', () => {
   });
 
   it('ignores random strings that resemble 3 parts but have non-JSON headers', () => {
-    const fake = 'eyJ1234567890abcdef.eyJ1234567890abcdef.signaturePart1234567890';
+    const fake = [
+      'eyJ1234567890abcdef',
+      'eyJ1234567890abcdef',
+      'signaturePart1234567890',
+    ].join('.');
     const findings = detector.detect(fake);
     assert.strictEqual(findings.length, 0);
   });

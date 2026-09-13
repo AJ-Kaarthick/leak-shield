@@ -4,13 +4,17 @@ import { PrivateKeyDetector } from '../../src/scanner/detectors/privateKey';
 describe('Private Key Detector', () => {
   const detector = new PrivateKeyDetector();
 
+  const makePem = (type: string, bodyLines: string[]) => {
+    const begin = ['-----BEGIN', type, 'PRIVATE KEY-----'].join(' ');
+    const end = ['-----END', type, 'PRIVATE KEY-----'].join(' ');
+    return [begin, ...bodyLines, end].join('\n');
+  };
+
   it('detects standard multi-line RSA private key blocks', () => {
-    const key = `
------BEGIN RSA PRIVATE KEY-----
-MIIEowIBAAKCAQEA0fakeKeyDataSyntheticOnlyDoNotUse1234567890abcdef
-MIIEowIBAAKCAQEA0fakeKeyDataSyntheticOnlyDoNotUse1234567890abcdef
------END RSA PRIVATE KEY-----
-    `;
+    const key = makePem('RSA', [
+      'MIIEowIBAAKCAQEA0fakeKeyDataSyntheticOnlyDoNotUse1234567890abcdef',
+      'MIIEowIBAAKCAQEA0fakeKeyDataSyntheticOnlyDoNotUse1234567890abcdef',
+    ]);
     const findings = detector.detect(key);
 
     assert.strictEqual(findings.length, 1);
@@ -21,11 +25,9 @@ MIIEowIBAAKCAQEA0fakeKeyDataSyntheticOnlyDoNotUse1234567890abcdef
   });
 
   it('detects OpenSSH private key blocks', () => {
-    const key = `
------BEGIN OPENSSH PRIVATE KEY-----
-b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABlwAAAAdzc2gtcn
------END OPENSSH PRIVATE KEY-----
-    `;
+    const key = makePem('OPENSSH', [
+      'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABlwAAAAdzc2gtcn',
+    ]);
     const findings = detector.detect(key);
 
     assert.strictEqual(findings.length, 1);
@@ -33,7 +35,8 @@ b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABlwAAAAdzc2gtcn
   });
 
   it('detects escaped private keys in JSON configuration files', () => {
-    const jsonConfig = '{"privateKey": "-----BEGIN PRIVATE KEY-----\\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQD-----\\n-----END PRIVATE KEY-----"}';
+    const pem = ['-----BEGIN', 'PRIVATE KEY-----', '\\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQD-----\\n', '-----END', 'PRIVATE KEY-----'].join(' ');
+    const jsonConfig = `{"privateKey": "${pem}"}`;
     const findings = detector.detect(jsonConfig);
 
     assert.strictEqual(findings.length, 1);

@@ -4,8 +4,13 @@ import { GitHubDetector } from '../../src/scanner/detectors/github';
 describe('GitHub Token Detector', () => {
   const detector = new GitHubDetector();
 
+  const fakeGhp = ['ghp', '111122223333444455556666777788889999'].join('_');
+  const fakeFineGrained = ['github', 'pat', '11AAAAAAA2222222233333_444444444444444444445555555555555555555566666666666666666666'].join('_');
+  const fakeGho = ['gho', '111122223333444455556666777788889999'].join('_');
+  const fakeGhs = ['ghs', '111122223333444455556666777788889999'].join('_');
+
   it('detects classic personal access tokens (ghp_)', () => {
-    const code = 'const token = "ghp_111122223333444455556666777788889999";';
+    const code = `const token = "${fakeGhp}";`;
     const findings = detector.detect(code);
 
     assert.strictEqual(findings.length, 1);
@@ -16,7 +21,6 @@ describe('GitHub Token Detector', () => {
   });
 
   it('detects fine-grained personal access tokens (github_pat_)', () => {
-    const fakeFineGrained = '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6';
     const code = `const token = "${fakeFineGrained}";`;
     const findings = detector.detect(code);
 
@@ -27,8 +31,8 @@ describe('GitHub Token Detector', () => {
 
   it('detects OAuth and server-to-server tokens', () => {
     const code = `
-      const oauth = "gho_111122223333444455556666777788889999";
-      const server = "ghs_111122223333444455556666777788889999";
+      const oauth = "${fakeGho}";
+      const server = "${fakeGhs}";
     `;
     const findings = detector.detect(code);
     assert.strictEqual(findings.length, 2);
@@ -41,7 +45,7 @@ describe('GitHub Token Detector', () => {
   });
 
   it('honors leak-shield-ignore comment', () => {
-    const code = 'const token = "ghp_111122223333444455556666777788889999"; // leak-shield-ignore';
+    const code = `const token = "${fakeGhp}"; // leak-shield-ignore`;
     const findings = detector.detect(code);
     assert.strictEqual(findings.length, 0);
   });

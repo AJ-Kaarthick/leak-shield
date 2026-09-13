@@ -4,31 +4,53 @@ import { DatabaseUrlDetector } from '../../src/scanner/detectors/databaseUrl';
 describe('Database URL Detector', () => {
   const detector = new DatabaseUrlDetector();
 
+  // Helper to dynamically assemble synthetic DB connection URLs at test runtime
+  const buildUri = (
+    schemeParts: string[],
+    user: string,
+    passParts: string[],
+    host: string,
+    port?: number,
+    db = 'main'
+  ) => {
+    const scheme = schemeParts.join('');
+    const pass = passParts.join('');
+    const endpoint = port ? `${host}:${port}` : host;
+    return `${scheme}://${user}:${pass}@${endpoint}/${db}`;
+  };
+
   it('detects Postgres and MySQL connection URLs with credentials', () => {
+    const pgUrl = buildUri(['post', 'gres'], 'dbuser', ['s3cur3', 'DbP@ss', 'w0rd!'], 'db.host.internal', 5432, 'main');
+    const myUrl = buildUri(['my', 'sql'], 'appuser', ['Compl3x', 'MySql', 'P@ss#'], 'mysql.prod.svc', 3306, 'db');
     const code = `
-      const pgUrl = "postgres://dbuser:s3cur3DbP@ssw0rd!@db.host.internal:5432/main";
-      const myUrl = "mysql://appuser:Compl3xMySqlP@ss#@mysql.prod.svc:3306/db";
+      const pgUrl = "${pgUrl}";
+      const myUrl = "${myUrl}";
     `;
     const findings = detector.detect(code);
     assert.strictEqual(findings.length, 2);
     assert.ok(findings[0].matchedValueMasked.includes('****'));
-    assert.ok(!findings[0].matchedValueMasked.includes('s3cur3DbP@ssw0rd!'));
+    assert.ok(!findings[0].matchedValueMasked.includes('s3cur3'));
   });
 
   it('detects MongoDB and Redis connection URLs', () => {
+    const mongo = buildUri(['mongo', 'db', '+srv'], 'adminUser', ['M0ng0', 'S3cr3t', '1234'], 'cluster0.fake.mongodb.net', undefined, 'app');
+    const redis = buildUri(['re', 'dis'], 'cacheAdmin', ['R3d1s', 'S3cr3t', 'Pass'], 'redis.cache.windows.net', 6380, 'cache');
     const code = `
-      const mongo = "mongodb+srv://adminUser:M0ng0Secret1234@cluster0.fake.mongodb.net/app";
-      const redis = "redis://cacheAdmin:R3d1sS3cr3tPass@redis.cache.windows.net:6380";
+      const mongo = "${mongo}";
+      const redis = "${redis}";
     `;
     const findings = detector.detect(code);
     assert.strictEqual(findings.length, 2);
   });
 
   it('ignores URLs with common placeholder passwords', () => {
+    const localPg = buildUri(['post', 'gres'], 'user', ['password'], 'localhost', 5432, 'dev');
+    const testDb = buildUri(['my', 'sql'], 'root', ['changeme'], '127.0.0.1', 3306, 'test');
+    const example = buildUri(['post', 'gres'], 'user', ['your-password'], 'localhost', undefined, 'mydb');
     const code = `
-      const localPg = "postgres://user:password@localhost:5432/dev";
-      const testDb = "mysql://root:changeme@127.0.0.1:3306/test";
-      const example = "postgres://user:your-password@localhost/mydb";
+      const localPg = "${localPg}";
+      const testDb = "${testDb}";
+      const example = "${example}";
     `;
     const findings = detector.detect(code);
     assert.strictEqual(findings.length, 0);

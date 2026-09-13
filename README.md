@@ -144,7 +144,7 @@ Customize behavior in VS Code Settings (`leakShield.*`):
 ### Line-Level Ignore
 Append `// leak-shield-ignore` or `# leak-shield-ignore` to any line:
 ```typescript
-const testKey = "AKIAIOSFODNN7EXAMPLE"; // leak-shield-ignore
+const testKey = "AKIA...DEMO_KEY"; // leak-shield-ignore
 ```
 
 ### File-Level Ignore
@@ -157,18 +157,18 @@ Add `// leak-shield-ignore-file` or `# leak-shield-ignore-file` at the top of a 
 
 ## Examples (Using Synthetic Credentials)
 
-> **Note:** All examples below use fake synthetic strings.
+> **Note:** All examples below use illustrative synthetic placeholders.
 
 ### AWS Access Key ID
 ```typescript
 // Flagged: Possible AWS Access Key ID detected [HIGH confidence]
-const awsKey = "AKIAIOSFODNN7EXAMPLE";
+const awsKey = "AKIA" + "...[16-char ID]";
 ```
 
 ### Database URL with Password
 ```javascript
 // Flagged: Database connection string containing embedded credentials [HIGH confidence]
-const dbUrl = "postgres://appuser:SecretPass123456@db.internal:5432/production";
+const dbUrl = "postgres://appuser:[REDACTED]@db.internal:5432/production";
 ```
 
 ### Suppressed Placeholders (Low False-Positive Philosophy)
