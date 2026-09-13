@@ -1,0 +1,194 @@
+{
+  "name": "leak-shield",
+  "displayName": "Leak Shield",
+  "description": "Privacy-first, local secret scanner that detects credentials, API keys, and sensitive tokens in your code before they leak.",
+  "version": "1.0.0",
+  "publisher": "ajkaarthick",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters",
+    "Security",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "secrets",
+    "security",
+    "leak",
+    "scanner",
+    "credentials",
+    "api-key",
+    "token",
+    "privacy"
+  ],
+  "main": "./dist/extension.js",
+  "scripts": {
+    "vscode:prepublish": "npm run build",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "build": "node esbuild.js --production",
+    "typecheck": "tsc --noEmit",
+    "test": "mocha --require tsx \"test/**/*.test.ts\"",
+    "package": "vsce package"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "leak-shield.scanCurrentFile",
+        "title": "Leak Shield: Scan Current File",
+        "category": "Leak Shield",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "leak-shield.scanWorkspace",
+        "title": "Leak Shield: Scan Workspace",
+        "category": "Leak Shield",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "leak-shield.clearDiagnostics",
+        "title": "Leak Shield: Clear Diagnostics",
+        "category": "Leak Shield",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "leak-shield.explainFinding",
+        "title": "Leak Shield: Explain Finding",
+        "category": "Leak Shield"
+      }
+    ],
+    "configuration": {
+      "title": "Leak Shield",
+      "properties": {
+        "leakShield.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable or disable Leak Shield secret scanning."
+        },
+        "leakShield.scanOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically scan files when saved."
+        },
+        "leakShield.scanOnChange": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically scan active documents as they are edited (debounced)."
+        },
+        "leakShield.scanOnOpen": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically scan documents when opened in the editor."
+        },
+        "leakShield.debounceDelayMs": {
+          "type": "number",
+          "default": 350,
+          "minimum": 100,
+          "maximum": 5000,
+          "description": "Debounce delay in milliseconds before scanning on document changes."
+        },
+        "leakShield.severity": {
+          "type": "string",
+          "enum": [
+            "warning",
+            "error",
+            "information"
+          ],
+          "default": "warning",
+          "description": "Diagnostic severity level for detected secrets."
+        },
+        "leakShield.maxFileSizeKB": {
+          "type": "number",
+          "default": 2048,
+          "minimum": 64,
+          "maximum": 51200,
+          "description": "Maximum file size in kilobytes to scan (default 2048 KB = 2 MB)."
+        },
+        "leakShield.ignoredPatterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/node_modules/**",
+            "**/.git/**",
+            "**/dist/**",
+            "**/build/**",
+            "**/out/**",
+            "**/coverage/**",
+            "**/.next/**",
+            "**/.nuxt/**",
+            "**/.cache/**",
+            "**/vendor/**",
+            "**/.turbo/**",
+            "**/*.min.*",
+            "**/*.bundle.*",
+            "package-lock.json",
+            "yarn.lock",
+            "pnpm-lock.yaml"
+          ],
+          "description": "Glob patterns for paths and files that should not be scanned."
+        },
+        "leakShield.minEntropy": {
+          "type": "number",
+          "default": 3.2,
+          "minimum": 1.0,
+          "maximum": 8.0,
+          "description": "Minimum Shannon entropy threshold required for generic secret heuristics."
+        },
+        "leakShield.customPatterns": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "regex"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Unique identifier for this custom detector."
+              },
+              "name": {
+                "type": "string",
+                "description": "Human-readable name of the secret type."
+              },
+              "description": {
+                "type": "string",
+                "description": "Optional description of what this pattern matches."
+              },
+              "regex": {
+                "type": "string",
+                "description": "Regular expression pattern to detect."
+              },
+              "confidence": {
+                "type": "string",
+                "enum": [
+                  "high",
+                  "medium",
+                  "low"
+                ],
+                "default": "high",
+                "description": "Confidence level for findings from this pattern."
+              }
+            }
+          },
+          "description": "User-defined custom regex patterns for secret detection."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.6",
+    "@types/node": "^20.11.24",
+    "@types/vscode": "^1.85.0",
+    "esbuild": "^0.20.1",
+    "mocha": "^10.3.0",
+    "tsx": "^4.7.1",
+    "typescript": "^5.3.3"
+  }
+}
