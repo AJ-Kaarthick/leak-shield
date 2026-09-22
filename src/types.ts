@@ -46,4 +46,7 @@ export interface LeakShieldConfig {
   ignoredPatterns: string[];
   minEntropy: number;
   customPatterns: CustomPatternConfig[];
+  gitProtectionEnabled?: boolean;
+  gitProtectionGlobalAutoEnable?: boolean;
+  gitProtectionPromptDismissed?: boolean;
 }

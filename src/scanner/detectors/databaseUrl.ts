@@ -24,6 +24,11 @@ export class DatabaseUrlDetector implements Detector {
     'example',
     'xxx',
     'xxxx',
+    '***',
+    '****',
+    'redacted',
+    '<redacted>',
+    '[redacted]',
     '<password>',
     '[password]',
     '${password}',
@@ -51,7 +56,13 @@ export class DatabaseUrlDetector implements Detector {
 
       // Check if the password is an obvious placeholder
       const cleanPassword = password.toLowerCase().trim();
-      if (this.placeholderPasswords.has(cleanPassword) || cleanPassword.includes('example') || cleanPassword.startsWith('$')) {
+      if (
+        this.placeholderPasswords.has(cleanPassword) ||
+        cleanPassword.includes('example') ||
+        cleanPassword.includes('redacted') ||
+        /^\*+$/.test(cleanPassword) ||
+        cleanPassword.startsWith('$')
+      ) {
         continue;
       }
 

@@ -60,17 +60,20 @@ export interface FileFilterOptions {
   maxFileSizeKB?: number;
   ignoredPatterns?: string[];
   workspaceRoot?: string;
+  workspaceRoots?: string[];
 }
 
 export class FileFilter {
   private maxSizeBytes: number;
   private compiledIgnoreRegexes: RegExp[];
   private workspaceRoot?: string;
+  private workspaceRoots?: string[];
 
   constructor(options?: FileFilterOptions) {
     this.maxSizeBytes = (options?.maxFileSizeKB ?? 2048) * 1024;
     this.compiledIgnoreRegexes = (options?.ignoredPatterns ?? []).map(globToRegExp);
     this.workspaceRoot = options?.workspaceRoot ? path.resolve(options.workspaceRoot) : undefined;
+    this.workspaceRoots = options?.workspaceRoots ? options.workspaceRoots.map((r) => path.resolve(r)) : undefined;
   }
 
   public updateOptions(options: FileFilterOptions): void {
@@ -82,6 +85,9 @@ export class FileFilter {
     }
     if (options.workspaceRoot !== undefined) {
       this.workspaceRoot = path.resolve(options.workspaceRoot);
+    }
+    if (options.workspaceRoots !== undefined) {
+      this.workspaceRoots = options.workspaceRoots.map((r) => path.resolve(r));
     }
   }
 
@@ -106,21 +112,28 @@ export class FileFilter {
    * and does not escape via parent traversal or external symlinks.
    */
   public isWithinWorkspace(targetPath: string): boolean {
+    if (this.workspaceRoots && this.workspaceRoots.length > 0) {
+      return this.workspaceRoots.some((root) => this.checkPathWithinRoot(targetPath, root));
+    }
     if (!this.workspaceRoot) {
       return true;
     }
+    return this.checkPathWithinRoot(targetPath, this.workspaceRoot);
+  }
 
+  private checkPathWithinRoot(targetPath: string, rootDir: string): boolean {
     try {
       const resolvedTarget = path.resolve(targetPath);
-      const relative = path.relative(this.workspaceRoot, resolvedTarget);
+      const resolvedRoot = path.resolve(rootDir);
+      const relative = path.relative(resolvedRoot, resolvedTarget);
       if (relative.startsWith('..') || path.isAbsolute(relative)) {
         return false;
       }
 
       // Check realpath if it exists to guard against symlink escape
-      if (fs.existsSync(resolvedTarget)) {
+      if (fs.existsSync(resolvedTarget) && fs.existsSync(resolvedRoot)) {
         const realTarget = fs.realpathSync(resolvedTarget);
-        const realWorkspace = fs.realpathSync(this.workspaceRoot);
+        const realWorkspace = fs.realpathSync(resolvedRoot);
         const realRelative = path.relative(realWorkspace, realTarget);
         if (realRelative.startsWith('..') || path.isAbsolute(realRelative)) {
           return false;

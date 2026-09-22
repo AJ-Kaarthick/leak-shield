@@ -2,7 +2,7 @@
   "name": "leak-shield",
   "displayName": "Leak Shield",
   "description": "Privacy-first, local secret scanner that detects credentials, API keys, and sensitive tokens in your code before they leak.",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "publisher": "ajkaarthick",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -37,6 +37,9 @@
     "privacy"
   ],
   "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "scripts": {
     "vscode:prepublish": "npm run build",
     "compile": "tsc -p ./",
@@ -70,11 +73,66 @@
         "command": "leak-shield.explainFinding",
         "title": "Leak Shield: Explain Finding",
         "category": "Leak Shield"
+      },
+      {
+        "command": "leak-shield.remediateCurrentFile",
+        "title": "Leak Shield: Remediate All Secrets in This File",
+        "category": "Leak Shield",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "leak-shield.remediateWorkspace",
+        "title": "Leak Shield: Remediate All Secrets in Workspace",
+        "category": "Leak Shield",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "leak-shield.enableGitProtection",
+        "title": "Leak Shield: Enable Git Protection",
+        "category": "Leak Shield",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "leak-shield.disableGitProtection",
+        "title": "Leak Shield: Disable Git Protection",
+        "category": "Leak Shield"
+      },
+      {
+        "command": "leak-shield.enableGitProtectionAll",
+        "title": "Leak Shield: Enable Git Protection for All Workspaces",
+        "category": "Leak Shield",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "leak-shield.disableGitProtectionAll",
+        "title": "Leak Shield: Disable Git Protection for All Workspaces",
+        "category": "Leak Shield"
+      },
+      {
+        "command": "leak-shield.showMenu",
+        "title": "Leak Shield: Show Menu",
+        "category": "Leak Shield",
+        "icon": "$(shield)"
       }
     ],
     "configuration": {
       "title": "Leak Shield",
       "properties": {
+        "leakShield.gitProtection.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable optional Git pre-commit secret protection hook."
+        },
+        "leakShield.gitProtection.globalAutoEnable": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically provision Git pre-commit secret protection for any Git repository opened in VS Code."
+        },
+        "leakShield.gitProtection.promptDismissed": {
+          "type": "boolean",
+          "default": false,
+          "description": "Suppress the first-time Git repository protection prompt in this workspace."
+        },
         "leakShield.enabled": {
           "type": "boolean",
           "default": true,

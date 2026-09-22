@@ -3,6 +3,7 @@ import { getConfiguration, getDiagnosticSeverity } from '../config/configuration
 import { FileFilter } from '../scanner/fileFilter';
 import { SecretScanner } from '../scanner/scanner';
 import { SecretFinding } from '../types';
+import { DocumentScanTracker } from './documentScanTracker';
 
 export class DiagnosticManager implements vscode.Disposable {
   private diagnosticCollection: vscode.DiagnosticCollection;
@@ -10,10 +11,12 @@ export class DiagnosticManager implements vscode.Disposable {
   private fileFilter: FileFilter;
   private changeTimers: Map<string, NodeJS.Timeout> = new Map();
   private findingsCache: Map<string, SecretFinding[]> = new Map();
+  private scanTracker: DocumentScanTracker = new DocumentScanTracker();
 
   constructor() {
     this.diagnosticCollection = vscode.languages.createDiagnosticCollection('leakShield');
     const config = getConfiguration();
+    const workspaceRoots = vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath);
     this.scanner = new SecretScanner({
       minEntropy: config.minEntropy,
       customPatterns: config.customPatterns,
@@ -21,12 +24,14 @@ export class DiagnosticManager implements vscode.Disposable {
     this.fileFilter = new FileFilter({
       maxFileSizeKB: config.maxFileSizeKB,
       ignoredPatterns: config.ignoredPatterns,
-      workspaceRoot: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+      workspaceRoot: workspaceRoots?.[0],
+      workspaceRoots,
     });
   }
 
   public reloadConfiguration(): void {
     const config = getConfiguration();
+    const workspaceRoots = vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath);
     this.scanner.updateConfiguration({
       minEntropy: config.minEntropy,
       customPatterns: config.customPatterns,
@@ -34,8 +39,10 @@ export class DiagnosticManager implements vscode.Disposable {
     this.fileFilter.updateOptions({
       maxFileSizeKB: config.maxFileSizeKB,
       ignoredPatterns: config.ignoredPatterns,
-      workspaceRoot: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+      workspaceRoot: workspaceRoots?.[0],
+      workspaceRoots,
     });
+    this.scanTracker.clear();
   }
 
   public getFindingsForUri(uri: vscode.Uri): SecretFinding[] {
@@ -58,7 +65,7 @@ export class DiagnosticManager implements vscode.Disposable {
     });
   }
 
-  public scanDocument(document: vscode.TextDocument): SecretFinding[] {
+  public scanDocument(document: vscode.TextDocument, force: boolean = false): SecretFinding[] {
     const config = getConfiguration();
     if (!config.enabled) {
       this.clearDocument(document.uri);
@@ -79,9 +86,16 @@ export class DiagnosticManager implements vscode.Disposable {
       }
     }
 
+    const uriStr = document.uri.toString();
+    // Avoid redundant duplicate scanning if document version has not changed
+    if (!this.scanTracker.shouldScan(uriStr, document.version, force)) {
+      return this.getFindingsForUri(document.uri);
+    }
+
     const text = document.getText();
     const findings = this.scanner.scan(text, document.uri.fsPath);
 
+    this.scanTracker.markScanned(uriStr, document.version);
     this.updateDiagnostics(document.uri, findings);
     return findings;
   }
@@ -136,7 +150,9 @@ export class DiagnosticManager implements vscode.Disposable {
   }
 
   public clearDocument(uri: vscode.Uri): void {
-    this.findingsCache.delete(uri.toString());
+    const uriStr = uri.toString();
+    this.scanTracker.clear(uriStr);
+    this.findingsCache.delete(uriStr);
     this.diagnosticCollection.delete(uri);
   }
 
@@ -145,6 +161,7 @@ export class DiagnosticManager implements vscode.Disposable {
       clearTimeout(timer);
     }
     this.changeTimers.clear();
+    this.scanTracker.clear();
     this.findingsCache.clear();
     this.diagnosticCollection.clear();
   }

@@ -61,4 +61,21 @@ describe('Database URL Detector', () => {
     const findings = detector.detect(code);
     assert.strictEqual(findings.length, 0);
   });
+
+  it('ignores URLs with masked and redacted placeholder passwords', () => {
+    const masked = 'const url1 = "postgres://user:****@localhost:5432/dev";';
+    const redacted = 'const url2 = "postgres://user:[REDACTED]@localhost:5432/dev";';
+    const tagRedacted = 'const url3 = "postgres://user:<redacted>@localhost:5432/dev";';
+    const plainRedacted = 'const url4 = "postgres://user:redacted@localhost:5432/dev";';
+    const tripleAsterisk = 'const url5 = "postgres://user:***@localhost:5432/dev";';
+    const code = `${masked}\n${redacted}\n${tagRedacted}\n${plainRedacted}\n${tripleAsterisk}`;
+    const findings = detector.detect(code);
+    assert.strictEqual(findings.length, 0);
+
+    // Verify normal non-placeholder passwords are STILL detected
+    const activePg = buildUri(['post', 'gres'], 'produser', ['s3cr3t_p@ssw0rd!'], 'db.prod.internal', 5432, 'app');
+    const realFindings = detector.detect(`const active = "${activePg}";`);
+    assert.strictEqual(realFindings.length, 1);
+    assert.strictEqual(realFindings[0].detectorId, 'database-url-credentials');
+  });
 });

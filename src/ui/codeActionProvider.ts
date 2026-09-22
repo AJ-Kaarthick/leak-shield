@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { DiagnosticManager } from '../diagnostics/diagnosticManager';
+import { analyzeRemediationCandidate } from '../remediation/patternAnalyzer';
 import { SecretFinding } from '../types';
 
 export class LeakShieldCodeActionProvider implements vscode.CodeActionProvider {
@@ -37,8 +38,54 @@ export class LeakShieldCodeActionProvider implements vscode.CodeActionProvider {
     explainAction.isPreferred = true;
     actions.push(explainAction);
 
-    // 2. Ignore line action
     if (finding) {
+      // 2. Contextual Safe Remediation Action (only when pattern is proven safe)
+      const candidate = analyzeRemediationCandidate(
+        document.getText(),
+        finding,
+        document.languageId,
+        document.uri.fsPath
+      );
+
+      if (candidate && candidate.canRemediate) {
+        const remediateAction = new vscode.CodeAction(
+          `🛡️ Leak Shield: Move secret to environment variable (${candidate.envVarName})...`,
+          vscode.CodeActionKind.QuickFix
+        );
+        remediateAction.command = {
+          command: 'leak-shield.remediateFinding',
+          title: 'Move Secret to Environment Variable',
+          arguments: [document, finding],
+        };
+        actions.push(remediateAction);
+      }
+
+      // 3. Bulk file remediation action (if file has 2 or more remediable secrets)
+      const allDocFindings = this.diagnosticManager.getFindingsForUri(document.uri);
+      if (allDocFindings.length >= 2) {
+        const docText = document.getText();
+        let safeCount = 0;
+        for (const f of allDocFindings) {
+          const cand = analyzeRemediationCandidate(docText, f, document.languageId, document.uri.fsPath);
+          if (cand && cand.canRemediate && !cand.isAmbiguous) {
+            safeCount++;
+          }
+        }
+        if (safeCount >= 2) {
+          const bulkAction = new vscode.CodeAction(
+            `🛡️ Leak Shield: Remediate all secrets in this file (${safeCount} secrets)...`,
+            vscode.CodeActionKind.QuickFix
+          );
+          bulkAction.command = {
+            command: 'leak-shield.remediateCurrentFile',
+            title: 'Remediate All Secrets in This File',
+            arguments: [document],
+          };
+          actions.push(bulkAction);
+        }
+      }
+
+      // 4. Ignore line action
       const ignoreAction = this.createIgnoreLineAction(document, finding);
       if (ignoreAction) {
         actions.push(ignoreAction);

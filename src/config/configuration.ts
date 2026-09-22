@@ -32,6 +32,9 @@ export function getConfiguration(): LeakShieldConfig {
     ]),
     minEntropy: config.get<number>('minEntropy', 3.2),
     customPatterns: config.get<CustomPatternConfig[]>('customPatterns', []),
+    gitProtectionEnabled: config.get<boolean>('gitProtection.enabled', false),
+    gitProtectionGlobalAutoEnable: config.get<boolean>('gitProtection.globalAutoEnable', false),
+    gitProtectionPromptDismissed: config.get<boolean>('gitProtection.promptDismissed', false),
   };
 }
 
