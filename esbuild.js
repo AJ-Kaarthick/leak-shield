@@ -29,15 +29,30 @@ async function main() {
     logLevel: 'info',
   });
 
+  const regexWorkerCtx = await esbuild.context({
+    entryPoints: ['src/policy/regexWorkerEntry.ts'],
+    bundle: true,
+    format: 'cjs',
+    minify: isProduction,
+    sourcemap: false,
+    sourcesContent: false,
+    platform: 'node',
+    outfile: 'dist/regexWorker.js',
+    logLevel: 'info',
+  });
+
   if (isWatch) {
     await extensionCtx.watch();
     await hookRunnerCtx.watch();
+    await regexWorkerCtx.watch();
     console.log('Watching for changes...');
   } else {
     await extensionCtx.rebuild();
     await hookRunnerCtx.rebuild();
+    await regexWorkerCtx.rebuild();
     await extensionCtx.dispose();
     await hookRunnerCtx.dispose();
+    await regexWorkerCtx.dispose();
   }
 }
 

@@ -2,11 +2,17 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { runCustomPatternsIsolated } from '../../src/policy/customRegexWorker';
+import {
+  getWorkerSpawnCountForTesting,
+  resetWorkerSpawnCountForTesting,
+  resolveStaticRegexWorkerPath,
+  runCustomPatternsIsolated,
+} from '../../src/policy/customRegexWorker';
 import { createDefaultPolicy } from '../../src/policy/defaultPolicy';
 import { PathPolicy } from '../../src/policy/pathPolicy';
 import { PolicyEngine } from '../../src/policy/policyEngine';
 import { validateCustomPatterns, validateCustomRegexPattern } from '../../src/policy/regexValidator';
+import { Worker } from 'worker_threads';
 
 describe('Regex Safety, PathPolicy & Coverage Guarantees', () => {
   let tmpDir: string;
@@ -80,6 +86,92 @@ describe('Regex Safety, PathPolicy & Coverage Guarantees', () => {
       );
       // Even if pattern executes or times out depending on V8 speed, worker must finish cleanly & never hang
       assert.ok(typeof timeoutRes.timedOut === 'boolean');
+    });
+
+    it('never spawns a worker when customPatterns is empty', async () => {
+      resetWorkerSpawnCountForTesting();
+
+      const directRes = await runCustomPatternsIsolated('some text without custom rules', [], 50);
+      assert.strictEqual(directRes.findings.length, 0);
+      assert.strictEqual(getWorkerSpawnCountForTesting(), 0);
+
+      const defaultPolicy = createDefaultPolicy();
+      assert.strictEqual(defaultPolicy.scanner.customPatterns.length, 0);
+      const engine = new PolicyEngine(defaultPolicy, { workspaceRoots: [workspaceDir] });
+      const promptDecision = await engine.inspectPrompt({ text: 'hello world' });
+      assert.strictEqual(promptDecision.status, 'clean');
+      assert.strictEqual(getWorkerSpawnCountForTesting(), 0);
+    });
+
+    it('uses eval: false static worker module and prevents JS execution from malicious custom-pattern strings', async () => {
+      const markerFile = path.join(tmpDir, 'js-injection-marker.txt');
+      const markerGlobalKey = '__leakShieldMaliciousPatternExecuted';
+      (globalThis as Record<string, unknown>)[markerGlobalKey] = false;
+
+      const jsInjectionPayloads = [
+        `"; require("fs").writeFileSync(${JSON.stringify(markerFile)}, "pwned"); "`,
+        `'; process.exit(99); '`,
+        `\\"; globalThis.${markerGlobalKey} = true; //`,
+        `(() => { require('fs').writeFileSync(${JSON.stringify(markerFile)}, 'pwned'); return 'x'; })()`,
+      ];
+
+      // 1. Through PolicyEngine / runCustomPatternsIsolated (validates + passes via workerData)
+      for (let i = 0; i < jsInjectionPayloads.length; i++) {
+        const res = await runCustomPatternsIsolated(
+          'harmless scan text containing nothing',
+          [{ id: `inject-${i}`, name: `Inject ${i}`, regex: jsInjectionPayloads[i] }],
+          100
+        );
+        assert.strictEqual(res.timedOut, false);
+        assert.strictEqual(fs.existsSync(markerFile), false);
+        assert.strictEqual((globalThis as Record<string, unknown>)[markerGlobalKey], false);
+      }
+
+      // 2. Directly against static regexWorkerEntry module (proving workerData never executes JS even unvalidated)
+      const { workerPath, isTypeScriptSource } = resolveStaticRegexWorkerPath();
+      assert.ok(workerPath);
+      await new Promise<void>((resolve, reject) => {
+        const w = new Worker(workerPath!, {
+          eval: false,
+          workerData: {
+            text: 'sample text',
+            patterns: jsInjectionPayloads.map((regex) => ({ regex })),
+          },
+          ...(isTypeScriptSource ? { execArgv: ['--require', 'tsx'] } : {}),
+        });
+        w.on('message', (msg: { type?: string; ok?: boolean }) => {
+          if (msg.type === 'result') {
+            assert.strictEqual(msg.ok, true);
+            resolve();
+          }
+        });
+        w.on('error', reject);
+      });
+
+      assert.strictEqual(fs.existsSync(markerFile), false);
+      assert.strictEqual((globalThis as Record<string, unknown>)[markerGlobalKey], false);
+      delete (globalThis as Record<string, unknown>)[markerGlobalKey];
+    });
+
+    it('contains no eval: true usage anywhere in src/', () => {
+      const srcDir = path.resolve(__dirname, '../../src');
+      const stack = [srcDir];
+      while (stack.length > 0) {
+        const cur = stack.pop()!;
+        for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+          const full = path.join(cur, entry.name);
+          if (entry.isDirectory()) {
+            stack.push(full);
+          } else if (entry.name.endsWith('.ts')) {
+            const content = fs.readFileSync(full, 'utf8');
+            assert.strictEqual(
+              /eval\s*:\s*true/.test(content),
+              false,
+              `Forbidden eval: true found in ${full}`
+            );
+          }
+        }
+      }
     });
   });
 

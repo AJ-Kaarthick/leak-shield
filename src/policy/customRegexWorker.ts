@@ -1,55 +1,50 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import { Worker } from 'worker_threads';
 import { isLineIgnored, LineIndex } from '../scanner/detectors/base';
 import { maskSecret } from '../scanner/masking';
 import { CustomPatternConfig, SecretFinding } from '../types';
 import { IMMUTABLE_SECURITY_INVARIANTS } from './defaultPolicy';
 import { validateCustomPatterns } from './regexValidator';
+import type { RawWorkerMatch } from './regexWorkerEntry';
 import { CustomRegexRunResult } from './types';
 
+let workerSpawnCounterForTests = 0;
+
+export function getWorkerSpawnCountForTesting(): number {
+  return workerSpawnCounterForTests;
+}
+
+export function resetWorkerSpawnCountForTesting(): void {
+  workerSpawnCounterForTests = 0;
+}
+
 /**
- * Pure dependency-free Worker script executed via `{ eval: true }` so it never imports
- * `vscode`, CLI entrypoints, or TS loaders regardless of bundler output.
- * It returns ONLY integer index spans back to the caller.
+ * Resolves the static worker module path across tsx dev mode, compiled `out/`,
+ * `dist/`, and staged `~/.leakshield/bin/`. Never uses dynamic eval code.
  */
-const ISOLATED_REGEX_WORKER_CODE = `
-const { parentPort, workerData } = require('worker_threads');
-try {
-  parentPort.postMessage({ type: 'ready' });
-  const { text, patterns } = workerData;
-  const matches = [];
-  const maxExecutions = 2000;
-  for (let pIdx = 0; pIdx < patterns.length; pIdx++) {
-    const regexStr = patterns[pIdx].regex;
-    let re;
-    try {
-      re = new RegExp(regexStr, 'g');
-    } catch {
-      continue;
-    }
-    let match;
-    let executionCount = 0;
-    while ((match = re.exec(text)) !== null && executionCount++ < maxExecutions) {
-      const matchedVal = match[1] || match[0];
-      if (!matchedVal || matchedVal.length === 0) {
-        re.lastIndex++;
-        continue;
-      }
-      const offsetWithinMatch = match[0].indexOf(matchedVal);
-      const startIdx = match.index + (offsetWithinMatch >= 0 ? offsetWithinMatch : 0);
-      const endIdx = startIdx + matchedVal.length;
-      matches.push({ patternIndex: pIdx, startIdx, endIdx });
+export function resolveStaticRegexWorkerPath(): {
+  workerPath?: string;
+  isTypeScriptSource: boolean;
+} {
+  if (__filename.endsWith('.ts')) {
+    const tsPath = path.join(__dirname, 'regexWorkerEntry.ts');
+    if (fs.existsSync(tsPath)) {
+      return { workerPath: tsPath, isTypeScriptSource: true };
     }
   }
-  parentPort.postMessage({ type: 'result', ok: true, matches });
-} catch (err) {
-  parentPort.postMessage({ type: 'result', ok: false, matches: [], error: err && err.message ? err.message : String(err) });
-}
-`;
 
-interface RawWorkerMatch {
-  patternIndex: number;
-  startIdx: number;
-  endIdx: number;
+  const bundledJs = path.join(__dirname, 'regexWorker.js');
+  if (fs.existsSync(bundledJs)) {
+    return { workerPath: bundledJs, isTypeScriptSource: false };
+  }
+
+  const compiledJs = path.join(__dirname, 'regexWorkerEntry.js');
+  if (fs.existsSync(compiledJs)) {
+    return { workerPath: compiledJs, isTypeScriptSource: false };
+  }
+
+  return { workerPath: undefined, isTypeScriptSource: false };
 }
 
 function buildFindingsFromSpans(
@@ -92,7 +87,8 @@ function buildFindingsFromSpans(
 
 /**
  * Executes validated custom regex patterns inside an isolated Node worker thread
- * bounded by a strict wall-clock timeout. Terminates runaway executions cleanly.
+ * using a static worker module (`eval: false`) bounded by a strict wall-clock timeout.
+ * Does NOT spawn any worker when `patterns` is empty or contains no safe patterns.
  */
 export async function runCustomPatternsIsolated(
   text: string,
@@ -107,6 +103,16 @@ export async function runCustomPatternsIsolated(
   const { safePatterns } = validateCustomPatterns(patterns);
   if (safePatterns.length === 0) {
     return { findings: [], timedOut: false, truncated: false };
+  }
+
+  const { workerPath, isTypeScriptSource } = resolveStaticRegexWorkerPath();
+  if (!workerPath) {
+    return {
+      findings: [],
+      timedOut: false,
+      truncated: false,
+      error: 'Static custom regex worker module not found; custom pattern scan unverified.',
+    };
   }
 
   const boundedTimeout = Math.min(
@@ -138,12 +144,14 @@ export async function runCustomPatternsIsolated(
     };
 
     try {
-      worker = new Worker(ISOLATED_REGEX_WORKER_CODE, {
-        eval: true,
+      workerSpawnCounterForTests++;
+      worker = new Worker(workerPath, {
+        eval: false,
         workerData: {
           text: inputText,
           patterns: safePatterns.map((p) => ({ regex: p.regex })),
         },
+        ...(isTypeScriptSource ? { execArgv: ['--require', 'tsx'] } : {}),
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -170,7 +178,7 @@ export async function runCustomPatternsIsolated(
         findings: [],
         timedOut: true,
         truncated,
-        error: `Custom regex worker initialization timed out.`,
+        error: 'Custom regex worker initialization timed out.',
       });
     }, boundedTimeout + 1000);
 

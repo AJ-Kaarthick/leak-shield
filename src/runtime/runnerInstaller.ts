@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-export type RunnerArtifactName = 'hookRunner.js' | 'agentBridge.js';
+export type RunnerArtifactName = 'hookRunner.js' | 'agentBridge.js' | 'regexWorker.js';
 
 export interface RunnerManifestEntry {
   version: string;
@@ -86,14 +86,17 @@ export function stageGlobalRunner(
     version?: string;
     nodePath?: string;
     nodeVersion?: string;
+    workerSourcePath?: string;
   }
 ): StageRunnerResult {
   const binDir = getGlobalBinDir(options?.binDir);
   const targetRunnerPath = path.join(binDir, runnerName);
 
   let runnerContent: string;
+  let sourceIsFile = false;
   try {
     if (fs.existsSync(sourceCodeOrPath) && fs.statSync(sourceCodeOrPath).isFile()) {
+      sourceIsFile = true;
       runnerContent = fs.readFileSync(sourceCodeOrPath, 'utf8');
     } else {
       runnerContent = sourceCodeOrPath;
@@ -151,6 +154,29 @@ export function stageGlobalRunner(
       `${JSON.stringify(manifest, null, 2)}\n`,
       0o644
     );
+
+    // Stage companion static regexWorker.js beside hookRunner.js / agentBridge.js if present
+    if (runnerName !== 'regexWorker.js') {
+      const siblingWorker =
+        options?.workerSourcePath ||
+        (sourceIsFile ? path.join(path.dirname(sourceCodeOrPath), 'regexWorker.js') : undefined);
+      if (siblingWorker && fs.existsSync(siblingWorker) && fs.statSync(siblingWorker).isFile()) {
+        const workerRes = stageGlobalRunner('regexWorker.js', siblingWorker, {
+          binDir,
+          version: options?.version,
+          nodePath: options?.nodePath,
+          nodeVersion: options?.nodeVersion,
+        });
+        if (!workerRes.success) {
+          return {
+            success: false,
+            runnerPath: targetRunnerPath,
+            updated: false,
+            error: workerRes.error,
+          };
+        }
+      }
+    }
 
     return {
       success: true,

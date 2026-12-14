@@ -159,6 +159,23 @@ describe('Cross-Surface Policy Parity & Node Runtime Installer', () => {
       const manifest = readRunnerManifest(binWithSpaces);
       assert.strictEqual(manifest.runners['hookRunner.js']?.version, '1.2.0');
 
+      // Verify companion static regexWorker.js is staged beside hookRunner.js when source file has sibling worker
+      const fakeDistDir = path.join(tmpDir, 'fake-dist');
+      const stageBinDir = path.join(tmpDir, 'stage-bin');
+      fs.mkdirSync(fakeDistDir, { recursive: true });
+      fs.writeFileSync(path.join(fakeDistDir, 'hookRunner.js'), 'console.log("runner");\n');
+      fs.writeFileSync(path.join(fakeDistDir, 'regexWorker.js'), 'console.log("worker");\n');
+      const stagedWithWorker = stageGlobalRunner(
+        'hookRunner.js',
+        path.join(fakeDistDir, 'hookRunner.js'),
+        { binDir: stageBinDir, version: '1.2.0' }
+      );
+      assert.strictEqual(stagedWithWorker.success, true);
+      assert.strictEqual(fs.existsSync(path.join(stageBinDir, 'hookRunner.js')), true);
+      assert.strictEqual(fs.existsSync(path.join(stageBinDir, 'regexWorker.js')), true);
+      const workerManifest = readRunnerManifest(stageBinDir);
+      assert.ok(workerManifest.runners['regexWorker.js']);
+
       const winCmd = formatNativeCommand(
         'C:\\Program Files\\nodejs\\node.exe',
         'C:\\Users\\Jane Doe\\.leakshield\\bin\\agentBridge.js',
