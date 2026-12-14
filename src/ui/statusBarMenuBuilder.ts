@@ -138,12 +138,20 @@ export function buildStatusBarMenuItems(options: StatusBarMenuOptions): MenuItem
     kind: -1,
   });
 
-  items.push({
-    label: '$(gear) Open Leak Shield Settings',
-    detail: 'Configure scanning thresholds, entropy, exclusions, and severity',
-    action: 'workbench.action.openSettings',
-    args: ['leakShield'],
-  });
+  items.push(
+    {
+      label: '$(shield) Open Policy File',
+      description: '~/.leakshield/policy.json',
+      detail: 'Edit shared rules for Editor, Git Pre-Commit, and Agent Bridge',
+      action: 'leak-shield.openPolicyFile',
+    },
+    {
+      label: '$(gear) Open Leak Shield Settings',
+      detail: 'Configure UI preferences, severity, debounce, and Git protection',
+      action: 'workbench.action.openSettings',
+      args: ['leakShield'],
+    }
+  );
 
   if (options.findingsCount > 0) {
     items.push({

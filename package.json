@@ -113,6 +113,24 @@
         "title": "Leak Shield: Show Menu",
         "category": "Leak Shield",
         "icon": "$(shield)"
+      },
+      {
+        "command": "leak-shield.openPolicyFile",
+        "title": "Leak Shield: Open Policy File",
+        "category": "Leak Shield",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "leak-shield.validateReloadPolicy",
+        "title": "Leak Shield: Validate / Reload Policy",
+        "category": "Leak Shield",
+        "icon": "$(check)"
+      },
+      {
+        "command": "leak-shield.resetOrImportPolicy",
+        "title": "Leak Shield: Reset / Import Legacy Settings",
+        "category": "Leak Shield",
+        "icon": "$(refresh)"
       }
     ],
     "configuration": {

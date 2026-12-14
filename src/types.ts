@@ -45,6 +45,7 @@ export interface LeakShieldConfig {
   maxFileSizeKB: number;
   ignoredPatterns: string[];
   minEntropy: number;
+  disabledDetectors: string[];
   customPatterns: CustomPatternConfig[];
   gitProtectionEnabled?: boolean;
   gitProtectionGlobalAutoEnable?: boolean;

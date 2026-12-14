@@ -7,7 +7,19 @@ import {
   enableGitProtection,
   isGitProtectionEnabled,
   resolveGitHooksDirectory,
+  syncExistingGitHookIfEnabled,
 } from '../git/gitProtection';
+import { resolveNodeRuntime } from '../runtime/nodeResolver';
+
+function buildInstallOptions(context: vscode.ExtensionContext) {
+  const version = String(context.extension?.packageJSON?.version || '1.1.0');
+  const nodeRes = resolveNodeRuntime({ minMajor: 16 });
+  return {
+    version,
+    nodePath: nodeRes.found ? nodeRes.nodePath : undefined,
+    minNodeMajor: 16,
+  };
+}
 
 /**
  * Checks if the current workspace is a Git repository and displays a contextual prompt
@@ -44,10 +56,16 @@ export async function checkAndPromptGitProtection(
   }
 
   const bundledRunnerPath = context.asAbsolutePath('dist/hookRunner.js');
+  const installOpts = buildInstallOptions(context);
+
+  // Sync/upgrade any existing repo hook from legacy local runner to current staged global runner
+  if (isGitRepo && fs.existsSync(bundledRunnerPath)) {
+    syncExistingGitHookIfEnabled(workspaceRoot, bundledRunnerPath, installOpts);
+  }
 
   if (action === 'auto_enable') {
     if (fs.existsSync(bundledRunnerPath) && !isGitProtectionEnabled(workspaceRoot)) {
-      enableGitProtection(workspaceRoot, bundledRunnerPath);
+      enableGitProtection(workspaceRoot, bundledRunnerPath, installOpts);
     }
     return;
   }
@@ -67,7 +85,7 @@ export async function checkAndPromptGitProtection(
       );
       return;
     }
-    const result = enableGitProtection(workspaceRoot, bundledRunnerPath);
+    const result = enableGitProtection(workspaceRoot, bundledRunnerPath, installOpts);
     if (result.success) {
       await vscode.workspace
         .getConfiguration('leakShield')
@@ -83,7 +101,7 @@ export async function checkAndPromptGitProtection(
       );
       return;
     }
-    const result = enableGitProtection(workspaceRoot, bundledRunnerPath);
+    const result = enableGitProtection(workspaceRoot, bundledRunnerPath, installOpts);
     if (result.success) {
       await vscode.workspace
         .getConfiguration('leakShield')
@@ -142,7 +160,11 @@ export function registerGitProtectionCommands(context: vscode.ExtensionContext):
         return;
       }
 
-      const result = enableGitProtection(workspaceRoot, bundledRunnerPath);
+      const result = enableGitProtection(
+        workspaceRoot,
+        bundledRunnerPath,
+        buildInstallOptions(context)
+      );
       if (result.success) {
         await vscode.workspace
           .getConfiguration('leakShield')
@@ -218,7 +240,7 @@ export function registerGitProtectionCommands(context: vscode.ExtensionContext):
         if (resolution.success) {
           const bundledRunnerPath = context.asAbsolutePath('dist/hookRunner.js');
           if (fs.existsSync(bundledRunnerPath)) {
-            enableGitProtection(workspaceRoot, bundledRunnerPath);
+            enableGitProtection(workspaceRoot, bundledRunnerPath, buildInstallOptions(context));
           }
         }
       }

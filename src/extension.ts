@@ -1,3 +1,4 @@
+import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { registerClearDiagnosticsCommand } from './commands/clearDiagnostics';
 import { registerExplainFindingCommand } from './commands/explainFinding';
@@ -7,22 +8,54 @@ import {
 } from './commands/gitProtectionCommands';
 import { registerScanCurrentFileCommand } from './commands/scanCurrentFile';
 import { registerScanWorkspaceCommand } from './commands/scanWorkspace';
-import { getConfiguration } from './config/configuration';
+import { getConfiguration, initializeCanonicalPolicy } from './config/configuration';
+import { registerPolicyCommands } from './config/policyCommands';
 import { DiagnosticManager } from './diagnostics/diagnosticManager';
 import {
   remediateCurrentFile,
   remediateWorkspace,
 } from './remediation/bulkRemediation';
 import { executeRemediationFlow } from './remediation/remediationFlow';
+import { resolveNodeRuntime } from './runtime/nodeResolver';
+import { stageGlobalRunner } from './runtime/runnerInstaller';
 import { SecretFinding } from './types';
 import { LeakShieldCodeActionProvider } from './ui/codeActionProvider';
 import { LeakShieldHoverProvider } from './ui/hoverProvider';
 import { LeakShieldStatusBar } from './ui/statusBar';
 import { showStatusBarMenu } from './ui/statusBarMenu';
 
+const LEGACY_SCANNER_SETTING_KEYS = [
+  'leakShield.enabled',
+  'leakShield.minEntropy',
+  'leakShield.maxFileSizeKB',
+  'leakShield.ignoredPatterns',
+  'leakShield.customPatterns',
+];
+
 export function activate(context: vscode.ExtensionContext): void {
+  // Perform one-time canonical policy migration (~/.leakshield/policy.json)
+  const initialPolicy = initializeCanonicalPolicy();
+
+  // Keep global staged Git hook runner (~/.leakshield/bin/hookRunner.js) synchronized cleanly
+  const bundledRunnerPath = context.asAbsolutePath('dist/hookRunner.js');
+  if (fs.existsSync(bundledRunnerPath)) {
+    const nodeRes = resolveNodeRuntime({ minMajor: 16 });
+    const extVersion = String(context.extension?.packageJSON?.version || '1.1.0');
+    stageGlobalRunner('hookRunner.js', bundledRunnerPath, {
+      version: extVersion,
+      nodePath: nodeRes.found ? nodeRes.nodePath : undefined,
+      nodeVersion: nodeRes.version,
+    });
+  }
+
   const diagnosticManager = new DiagnosticManager();
   context.subscriptions.push(diagnosticManager);
+
+  if (!initialPolicy.valid && initialPolicy.errors.length > 0) {
+    vscode.window.showWarningMessage(
+      `Leak Shield: Canonical policy (~/.leakshield/policy.json) failed validation (${initialPolicy.errors[0]}). Using fallback defaults until fixed.`
+    );
+  }
 
   // Register commands
   registerScanCurrentFileCommand(context, diagnosticManager);
@@ -34,6 +67,8 @@ export function activate(context: vscode.ExtensionContext): void {
   // Register Status Bar
   const statusBar = new LeakShieldStatusBar(diagnosticManager);
   context.subscriptions.push(statusBar);
+
+  registerPolicyCommands(context, diagnosticManager, () => statusBar.update());
 
   // Register menu and remediation commands
   context.subscriptions.push(
@@ -141,6 +176,22 @@ export function activate(context: vscode.ExtensionContext): void {
           diagnosticManager.scanDocument(editor.document, true);
         }
         statusBar.update();
+
+        if (LEGACY_SCANNER_SETTING_KEYS.some((key) => e.affectsConfiguration(key))) {
+          vscode.window
+            .showInformationMessage(
+              'Leak Shield now uses ~/.leakshield/policy.json as its canonical scanner policy. Open policy.json to edit rules directly or import legacy settings.',
+              'Open Policy File',
+              'Import Legacy Settings'
+            )
+            .then((action) => {
+              if (action === 'Open Policy File') {
+                vscode.commands.executeCommand('leak-shield.openPolicyFile');
+              } else if (action === 'Import Legacy Settings') {
+                vscode.commands.executeCommand('leak-shield.resetOrImportPolicy');
+              }
+            });
+        }
       }
     })
   );

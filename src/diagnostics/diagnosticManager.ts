@@ -20,6 +20,7 @@ export class DiagnosticManager implements vscode.Disposable {
     this.scanner = new SecretScanner({
       minEntropy: config.minEntropy,
       customPatterns: config.customPatterns,
+      disabledDetectors: config.disabledDetectors,
     });
     this.fileFilter = new FileFilter({
       maxFileSizeKB: config.maxFileSizeKB,
@@ -35,6 +36,7 @@ export class DiagnosticManager implements vscode.Disposable {
     this.scanner.updateConfiguration({
       minEntropy: config.minEntropy,
       customPatterns: config.customPatterns,
+      disabledDetectors: config.disabledDetectors,
     });
     this.fileFilter.updateOptions({
       maxFileSizeKB: config.maxFileSizeKB,

@@ -6,6 +6,7 @@ import { CustomPatternConfig } from '../types';
 export interface ScannerOptions {
   minEntropy?: number;
   customPatterns?: CustomPatternConfig[];
+  disabledDetectors?: string[];
   detectors?: Detector[];
 }
 
@@ -18,7 +19,8 @@ export class SecretScanner {
     } else {
       this.detectors = createDefaultDetectors(
         options?.minEntropy ?? 3.2,
-        options?.customPatterns ?? []
+        options?.customPatterns ?? [],
+        options?.disabledDetectors ?? []
       );
     }
   }
@@ -29,7 +31,8 @@ export class SecretScanner {
     } else {
       this.detectors = createDefaultDetectors(
         options.minEntropy ?? 3.2,
-        options.customPatterns ?? []
+        options.customPatterns ?? [],
+        options.disabledDetectors ?? []
       );
     }
   }
@@ -64,14 +67,14 @@ export class SecretScanner {
       }
     }
 
-    return this.deduplicateFindings(allFindings);
+    return SecretScanner.deduplicateFindings(allFindings);
   }
 
   /**
    * Deduplicates findings that overlap on the same character range.
    * Specific/well-known detectors take precedence over generic detectors.
    */
-  private deduplicateFindings(findings: SecretFinding[]): SecretFinding[] {
+  public static deduplicateFindings(findings: SecretFinding[]): SecretFinding[] {
     if (findings.length <= 1) {
       return findings;
     }

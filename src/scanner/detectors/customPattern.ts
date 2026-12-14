@@ -1,3 +1,4 @@
+import { validateCustomRegexPattern } from '../../policy/regexValidator';
 import { CustomPatternConfig, Detector, SecretFinding } from '../../types';
 import { maskSecret } from '../masking';
 import { isLineIgnored, LineIndex } from './base';
@@ -16,8 +17,14 @@ export class CustomPatternDetector implements Detector {
     this.name = config.name;
     this.description = config.description || `Custom user pattern for ${config.name}`;
 
+    const validation = validateCustomRegexPattern(config.regex);
+    if (!validation.valid) {
+      this.compiledRegex = null;
+      return;
+    }
+
     try {
-      // Enforce global flag and sanity check pattern
+      // Enforce global flag after static ReDoS validation
       this.compiledRegex = new RegExp(config.regex, 'g');
     } catch {
       this.compiledRegex = null;

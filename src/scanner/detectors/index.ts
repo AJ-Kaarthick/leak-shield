@@ -21,9 +21,11 @@ export {
 
 export function createDefaultDetectors(
   minEntropy = 3.2,
-  customConfigs: CustomPatternConfig[] = []
+  customConfigs: CustomPatternConfig[] = [],
+  disabledDetectors: string[] = []
 ): Detector[] {
-  const detectors: Detector[] = [
+  const disabledSet = new Set(disabledDetectors);
+  const builtInDetectors: Detector[] = [
     new AwsDetector(),
     new GitHubDetector(),
     new PrivateKeyDetector(),
@@ -31,9 +33,14 @@ export function createDefaultDetectors(
     new JwtDetector(),
     new DatabaseUrlDetector(),
     new GenericSecretDetector(minEntropy),
-  ];
+  ].filter((d) => !disabledSet.has(d.id));
+
+  const detectors: Detector[] = [...builtInDetectors];
 
   for (const custom of customConfigs) {
+    if (disabledSet.has(`custom-${custom.id}`)) {
+      continue;
+    }
     const customDetector = new CustomPatternDetector(custom);
     if (customDetector.isValid()) {
       detectors.push(customDetector);
