@@ -214,6 +214,15 @@ export async function handleAntigravityHook(
   return handlePostToolUse(inputObj as AntigravityPostToolUseInput, engine, warnings);
 }
 
+/**
+ * Handles Antigravity `PreInvocation` user prompt inspection.
+ *
+ * Action mapping for `agentPolicy.events.prompt`:
+ * - `'allow'`: passes prompt through (`{}`).
+ * - `'deny'`: terminates invocation with masked finding summary via `injectSteps.errorMessage`.
+ * - `'ask'`: Antigravity `PreInvocation` has no interactive approval prompt; conservatively
+ *   retains `terminationBehavior: "terminate"` so prompts containing secrets never pass silently.
+ */
 async function handlePreInvocation(
   input: AntigravityPreInvocationInput,
   engine: PolicyEngine,
@@ -280,6 +289,17 @@ async function handlePreInvocation(
   return { output: {}, warnings: allWarnings, outcome: 'allow' };
 }
 
+/**
+ * Handles Antigravity `PreToolUse` inspection (`read_file`, `write_file`, `edit_file`,
+ * `run_command`, workflows, and MCP tools).
+ *
+ * Action mapping for `agentPolicy.events.fileRead` and `agentPolicy.events.toolArgs`:
+ * - `'allow'`: emits `{ decision: 'allow' }` for configurable rules while keeping immutable
+ *   workspace symlink-escape protections enforced as `'deny'`.
+ * - `'ask'`: emits `{ decision: 'force_ask', reason }` so Antigravity always presents a real
+ *   user approval prompt regardless of cached "Always Allow" tool grants.
+ * - `'deny'`: emits `{ decision: 'deny', reason }`.
+ */
 async function handlePreToolUse(
   input: AntigravityPreToolUseInput,
   engine: PolicyEngine,
@@ -302,6 +322,22 @@ async function handlePreToolUse(
   if (toolName === 'read_file') {
     const targetPath = asNonEmptyString(args.Path) ?? asNonEmptyString(args.path);
     if (targetPath) {
+      const pathEval = pathPolicy.evaluateReadPath(targetPath, {
+        cwd,
+        workspaceRoots: workspacePaths,
+      });
+      if (pathEval.symlinkEscape || pathEval.brokenSymlink) {
+        return {
+          output: {
+            decision: 'deny',
+            reason:
+              pathEval.reason ||
+              'Leak Shield blocked read_file: symlink escape or unresolvable target path.',
+          },
+          warnings,
+          outcome: 'blocked',
+        };
+      }
       const readDecision = await engine.inspectFileRead({
         targetPath,
         cwd,
@@ -340,15 +376,17 @@ async function handlePreToolUse(
     if (commandLine) {
       const { envDumpDetected, readTargets } = extractCommandFileCandidates(commandLine);
       if (envDumpDetected && policy.agentPolicy.events.toolArgs !== 'allow') {
-        const decision = policy.agentPolicy.events.toolArgs === 'ask' ? 'ask' : 'deny';
+        // Use `force_ask` when configured as `ask` so Antigravity always triggers an explicit
+        // user approval prompt, bypassing any cached "Always Allow" grants for run_command.
+        const decision = policy.agentPolicy.events.toolArgs === 'ask' ? 'force_ask' : 'deny';
         return {
           output: {
             decision,
             reason:
-              'Leak Shield blocked run_command: command may dump environment variables containing secrets.',
+              'Leak Shield flagged run_command: command may dump environment variables containing secrets.',
           },
           warnings,
-          outcome: decision === 'ask' ? 'asked' : 'blocked',
+          outcome: decision === 'force_ask' ? 'asked' : 'blocked',
         };
       }
 
@@ -358,17 +396,29 @@ async function handlePreToolUse(
           cwd,
           workspaceRoots: workspacePaths,
         });
+        if (evalRes.symlinkEscape || evalRes.brokenSymlink) {
+          return {
+            output: {
+              decision: 'deny',
+              reason:
+                evalRes.reason ||
+                `Leak Shield blocked run_command accessing unsafe symlink target "${candidate}".`,
+            },
+            warnings,
+            outcome: 'blocked',
+          };
+        }
         if (!evalRes.allowedByPathPolicy && policy.agentPolicy.events.fileRead !== 'allow') {
-          const decision = policy.agentPolicy.events.fileRead === 'ask' ? 'ask' : 'deny';
+          const decision = policy.agentPolicy.events.fileRead === 'ask' ? 'force_ask' : 'deny';
           return {
             output: {
               decision,
               reason:
                 evalRes.reason ||
-                `Leak Shield blocked run_command accessing protected file "${candidate}".`,
+                `Leak Shield flagged run_command accessing protected file "${candidate}".`,
             },
             warnings,
-            outcome: decision === 'ask' ? 'asked' : 'blocked',
+            outcome: decision === 'force_ask' ? 'asked' : 'blocked',
           };
         }
         // Even for sample exceptions (.env.example), inspect content on disk if file exists
@@ -405,9 +455,12 @@ function mapPreToolDecision(
       return { output: { decision: 'allow' }, warnings: allWarnings, outcome: 'allow' };
     }
     if (decision.action === 'ask') {
+      // Antigravity supports both `ask` (respects cached "Always Allow") and `force_ask`
+      // (always prompts the user). Map configured `ask` on security findings to `force_ask`
+      // so auto-approved tools cannot silently bypass user confirmation for secrets.
       return {
         output: {
-          decision: 'ask',
+          decision: 'force_ask',
           reason: decision.blockedReason || 'Leak Shield flagged potential secret.',
         },
         warnings: allWarnings,
@@ -457,6 +510,17 @@ function mapPreToolDecision(
   return { output: { decision: 'allow' }, warnings: allWarnings, outcome: 'allow' };
 }
 
+/**
+ * Handles Antigravity `PostToolUse` result inspection and `overwriteResult` redaction.
+ *
+ * Action mapping for `agentPolicy.events.toolOutput`:
+ * - `'allow'`: passes tool output through untouched (`{}`).
+ * - `'deny'`: replaces secret-bearing results via `overwriteResult`, and withholds the entire
+ *   result when exceeding `maxPayloadBytes` (`truncated`) or on custom-regex `timedOut`.
+ * - `'ask'`: Antigravity `PostToolUse` has no interactive approval prompt for replacing tool
+ *   results. Never interpret `'ask'` as clean — conservatively enforce `overwriteResult`
+ *   redaction/withholding before the model sees the result and emit a warning on stderr.
+ */
 async function handlePostToolUse(
   input: AntigravityPostToolUseInput,
   engine: PolicyEngine,
@@ -476,8 +540,17 @@ async function handlePostToolUse(
   const allWarnings = [...warnings, ...decision.warnings];
   const configuredAction = engine.getPolicy().agentPolicy.events.toolOutput;
 
-  if (configuredAction === 'allow' && !decision.timedOut && !decision.truncated) {
-    return { output: {}, warnings: allWarnings, outcome: 'allow' };
+  if (configuredAction === 'allow') {
+    return {
+      output: {},
+      warnings: allWarnings,
+      outcome:
+        decision.status === 'incomplete'
+          ? 'incomplete'
+          : decision.status === 'unverified'
+            ? 'unverified'
+            : 'allow',
+    };
   }
 
   const policyMaxBytes = engine.getPolicy().agentPolicy.maxPayloadBytes;
@@ -488,6 +561,11 @@ async function handlePostToolUse(
   });
 
   if (redaction.redacted) {
+    if (configuredAction === 'ask') {
+      allWarnings.push(
+        'PostToolUse has no interactive approval gate; configured "ask" conservatively enforces overwriteResult protection.'
+      );
+    }
     return {
       output: { overwriteResult: redaction.text },
       warnings: allWarnings,

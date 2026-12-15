@@ -58,6 +58,38 @@ function failOpenOutput(event: string | undefined): AntigravityHookOutput {
 }
 
 /**
+ * Returns a conservative, valid Antigravity hook JSON response when incoming stdin
+ * exceeds the 4 MB bridge reader limit so an oversized payload cannot degrade into
+ * malformed-JSON fail-open `{}` or `{ "decision": "allow" }`.
+ */
+export function oversizedPayloadOutput(event: AntigravityHookEventName): AntigravityHookOutput {
+  if (event === 'PreInvocation') {
+    return {
+      injectSteps: [
+        {
+          errorMessage: {
+            userMessage:
+              'Leak Shield blocked prompt because incoming hook payload exceeded the safety limit.',
+          },
+        },
+      ],
+      terminationBehavior: 'terminate',
+    };
+  }
+
+  if (event === 'PreToolUse') {
+    return {
+      decision: 'deny',
+      reason: 'Leak Shield blocked tool call because hook payload exceeded the safety limit.',
+    };
+  }
+
+  return {
+    overwriteResult: '[Leak Shield: output withheld because hook payload exceeded the safety limit]',
+  };
+}
+
+/**
  * Parses stdin JSON safely, stripping dangerous prototype-pollution keys
  * (`__proto__`, `constructor`, `prototype`) from nested objects.
  */
@@ -122,19 +154,17 @@ function readBoundedStdin(maxBytes: number): Promise<{ raw: string; truncated: b
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
-    let truncated = false;
+    let settled = false;
 
     process.stdin.on('data', (chunk: Buffer | string) => {
+      if (settled) {
+        return;
+      }
       const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
       if (totalBytes + buf.length > maxBytes) {
-        const remaining = maxBytes - totalBytes;
-        if (remaining > 0) {
-          chunks.push(buf.subarray(0, remaining));
-          totalBytes += remaining;
-        }
-        truncated = true;
+        settled = true;
         process.stdin.destroy();
-        resolve({ raw: Buffer.concat(chunks).toString('utf8'), truncated: true });
+        resolve({ raw: '', truncated: true });
         return;
       }
       chunks.push(buf);
@@ -142,11 +172,17 @@ function readBoundedStdin(maxBytes: number): Promise<{ raw: string; truncated: b
     });
 
     process.stdin.on('end', () => {
-      resolve({ raw: Buffer.concat(chunks).toString('utf8'), truncated });
+      if (!settled) {
+        settled = true;
+        resolve({ raw: Buffer.concat(chunks).toString('utf8'), truncated: false });
+      }
     });
 
     process.stdin.on('error', (err) => {
-      reject(err);
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
     });
   });
 }
@@ -156,8 +192,9 @@ async function runCli(): Promise<void> {
 
   if (args.health) {
     const report = buildHealthReport(args.policyPath);
-    process.stdout.write(`${JSON.stringify(report)}\n`);
-    process.exit(report.ok ? 0 : 1);
+    process.stdout.write(`${JSON.stringify(report)}\n`, () => {
+      process.exit(report.ok ? 0 : 1);
+    });
     return;
   }
 
@@ -165,27 +202,40 @@ async function runCli(): Promise<void> {
     process.stderr.write(
       `Leak Shield warning: unsupported adapter "${args.adapter || ''}" or event "${args.event || ''}". Failing open.\n`
     );
-    process.stdout.write(`${JSON.stringify(failOpenOutput(args.event))}\n`);
-    process.exit(0);
+    process.stdout.write(`${JSON.stringify(failOpenOutput(args.event))}\n`, () => {
+      process.exit(0);
+    });
     return;
   }
 
   const eventName = args.event;
   let completed = false;
+  let watchdog: NodeJS.Timeout | undefined;
 
-  // Best-effort watchdog timer (< 10s host hook timeout) protecting async / worker operations.
-  // Synchronous blocking inside Node cannot be interrupted by a JS timer; custom regexes run
-  // in an isolated worker_threads worker for true timeout termination.
-  const watchdog = setTimeout(() => {
+  const finishOnce = (output: AntigravityHookOutput, exitCode = 0): void => {
     if (completed) {
       return;
     }
     completed = true;
+    if (watchdog) {
+      clearTimeout(watchdog);
+    }
+    process.stdout.write(`${JSON.stringify(output)}\n`, () => {
+      process.exit(exitCode);
+    });
+  };
+
+  // Best-effort watchdog timer (< 10s host hook timeout) protecting async / worker operations.
+  // Synchronous blocking inside Node cannot be interrupted by a JS timer; custom regexes run
+  // in an isolated worker_threads worker for true timeout termination.
+  watchdog = setTimeout(() => {
+    if (completed) {
+      return;
+    }
     process.stderr.write(
       `Leak Shield warning: agentBridge watchdog expired (${args.watchdogMs}ms) on ${eventName}; failing open.\n`
     );
-    process.stdout.write(`${JSON.stringify(failOpenOutput(eventName))}\n`);
-    process.exit(0);
+    finishOnce(failOpenOutput(eventName), 0);
   }, args.watchdogMs);
   watchdog.unref();
 
@@ -193,14 +243,9 @@ async function runCli(): Promise<void> {
     const stdinRead = await readBoundedStdin(MAX_STDIN_BYTES);
     if (stdinRead.truncated) {
       process.stderr.write(
-        `Leak Shield warning: stdin hook payload exceeded ${MAX_STDIN_BYTES} bytes; failing open as unverified.\n`
+        `Leak Shield: stdin hook payload exceeded ${MAX_STDIN_BYTES} bytes on ${eventName}; applying conservative limit response.\n`
       );
-      if (!completed) {
-        completed = true;
-        clearTimeout(watchdog);
-        process.stdout.write(`${JSON.stringify(failOpenOutput(eventName))}\n`);
-        process.exit(0);
-      }
+      finishOnce(oversizedPayloadOutput(eventName), 0);
       return;
     }
 
@@ -209,12 +254,7 @@ async function runCli(): Promise<void> {
       process.stderr.write(
         `Leak Shield warning: invalid stdin JSON for ${eventName} (${parsed.error}); failing open.\n`
       );
-      if (!completed) {
-        completed = true;
-        clearTimeout(watchdog);
-        process.stdout.write(`${JSON.stringify(failOpenOutput(eventName))}\n`);
-        process.exit(0);
-      }
+      finishOnce(failOpenOutput(eventName), 0);
       return;
     }
 
@@ -227,21 +267,11 @@ async function runCli(): Promise<void> {
       process.stderr.write(`Leak Shield: ${w}\n`);
     }
 
-    if (!completed) {
-      completed = true;
-      clearTimeout(watchdog);
-      process.stdout.write(`${JSON.stringify(evalRes.output)}\n`);
-      process.exit(0);
-    }
+    finishOnce(evalRes.output, 0);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     process.stderr.write(`Leak Shield warning: unexpected agentBridge error (${msg}); failing open.\n`);
-    if (!completed) {
-      completed = true;
-      clearTimeout(watchdog);
-      process.stdout.write(`${JSON.stringify(failOpenOutput(eventName))}\n`);
-      process.exit(0);
-    }
+    finishOnce(failOpenOutput(eventName), 0);
   }
 }
 

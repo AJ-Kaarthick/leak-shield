@@ -54,7 +54,7 @@ function buildLineStarts(text: string): number[] {
  * - Overlapping and adjacent spans (merged cleanly in sorted order)
  * - CRLF (`\r\n`) and LF line endings preserved outside redacted spans
  * - Unicode / surrogate pairs (JS UTF-16 code-unit coordinates match LineIndex directly)
- * - Oversized truncated scans (withholds unscanned tail with an explicit notice)
+ * - Oversized truncated scans (withholds the entire result so boundary-crossing credentials cannot leak)
  * - Custom-regex worker timeouts (withholds the entire result because full scan did not finish)
  */
 export function redactTextFindings(
@@ -64,7 +64,7 @@ export function redactTextFindings(
 ): RedactTextResult {
   const text = typeof rawText === 'string' ? rawText : '';
 
-  // Acceptance policy: If the custom-regex worker timed out, the bounded prefix did not
+  // Acceptance policy: If the custom-regex worker timed out, the payload did not
   // complete its full configured scan — withhold the entire result.
   if (options?.timedOut) {
     return {
@@ -74,27 +74,25 @@ export function redactTextFindings(
     };
   }
 
-  let workingText = text;
-  let truncatedNotice = '';
-
+  // Hardening invariant: Never forward a prefix of an oversized result,
+  // because a credential starting just before maxPayloadBytes and ending after it
+  // would not be completely scanned and could escape detection.
   if (options?.truncated) {
-    const maxBytes = options.maxPayloadBytes && options.maxPayloadBytes > 0
-      ? options.maxPayloadBytes
-      : Buffer.byteLength(text, 'utf8');
-    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-      workingText = Buffer.from(text, 'utf8').subarray(0, maxBytes).toString('utf8');
-    }
-    truncatedNotice = `\n\n[Leak Shield: tool output exceeded maxPayloadBytes (${maxBytes} bytes); unscanned tail withheld before model consumption.]`;
+    const maxBytes =
+      options.maxPayloadBytes && options.maxPayloadBytes > 0
+        ? options.maxPayloadBytes
+        : undefined;
+    const limitLabel = maxBytes ? ` (${maxBytes} bytes)` : '';
+    return {
+      redacted: true,
+      redactedCount: findings.length,
+      text: `[Leak Shield withheld tool output: result exceeded maxPayloadBytes${limitLabel}; entire result withheld to prevent partially scanned credential exposure.]`,
+    };
   }
 
+  const workingText = text;
+
   if (!findings || findings.length === 0) {
-    if (truncatedNotice) {
-      return {
-        redacted: true,
-        redactedCount: 0,
-        text: `${workingText}${truncatedNotice}`,
-      };
-    }
     return {
       redacted: false,
       redactedCount: 0,
@@ -126,9 +124,9 @@ export function redactTextFindings(
 
   if (spans.length === 0) {
     return {
-      redacted: Boolean(truncatedNotice),
+      redacted: false,
       redactedCount: 0,
-      text: `${workingText}${truncatedNotice}`,
+      text: workingText,
     };
   }
 
@@ -186,6 +184,6 @@ export function redactTextFindings(
   return {
     redacted: true,
     redactedCount: merged.length,
-    text: `${parts.join('')}${truncatedNotice}`,
+    text: parts.join(''),
   };
 }

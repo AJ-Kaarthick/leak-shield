@@ -126,26 +126,30 @@ describe('Agent Output Redactor', () => {
     );
   });
 
-  it('redacts bounded prefix and withholds unscanned tail when truncated', () => {
-    const aws = buildAwsKey('TRUN');
-    const tailSecret = buildAwsKey('TAIL');
-    const prefix = `aws=${aws}\n`;
-    const tail = `extra=${'x'.repeat(200)}_${tailSecret}`;
-    const full = prefix + tail;
-    const maxBytes = Buffer.byteLength(prefix, 'utf8') + 20;
+  it('withholds the ENTIRE output when result exceeds maxPayloadBytes (never forwards prefix)', () => {
+    const prefixSecret = buildAwsKey('PREF');
+    const boundarySecret = buildGhToken();
+    const boundaryLimit = 512 * 1024;
+    // Place prefix marker + secret well before 512 KB, and boundarySecret starting 8 bytes before 512 KB
+    const header = `safe-prefix-marker\naws=${prefixSecret}\n`;
+    const padLen = boundaryLimit - Buffer.byteLength(header, 'utf8') - 8;
+    const full = header + 'A'.repeat(padLen) + boundarySecret + '\ntail-line';
 
-    const bounded = Buffer.from(full, 'utf8').subarray(0, maxBytes).toString('utf8');
+    const bounded = Buffer.from(full, 'utf8').subarray(0, boundaryLimit).toString('utf8');
     const findings = toNormalized(bounded);
 
     const res = redactTextFindings(full, findings, {
       truncated: true,
-      maxPayloadBytes: maxBytes,
+      maxPayloadBytes: boundaryLimit,
     });
 
     assert.strictEqual(res.redacted, true);
-    assert.ok(!res.text.includes(aws));
-    assert.ok(!res.text.includes(tailSecret));
-    assert.ok(res.text.includes('unscanned tail withheld'));
+    assert.ok(!res.text.includes('safe-prefix-marker'));
+    assert.ok(!res.text.includes(prefixSecret));
+    assert.ok(!res.text.includes(boundarySecret));
+    assert.ok(!res.text.includes('tail-line'));
+    assert.ok(res.text.includes(`maxPayloadBytes (${boundaryLimit} bytes)`));
+    assert.ok(res.text.includes('entire result withheld'));
   });
 
   it('withholds the ENTIRE output when custom-regex worker times out', () => {

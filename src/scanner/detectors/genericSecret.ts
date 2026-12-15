@@ -9,9 +9,11 @@ export class GenericSecretDetector implements Detector {
   readonly description = 'Detects generic high-entropy secret, password, and token assignments.';
   readonly category = 'Generic Credential';
 
-  // Assignment pattern matching sensitive identifier names and string literal values
-  // e.g., const API_KEY = "...", secret: '...', "client_secret": "..."
-  private readonly assignmentRegex = /(?:\b(?:const|let|var|val|final|string|str|export)?\s+)?["']?([a-zA-Z0-9_-]*(?:api[_-]?key|apikey|secret|token|password|passwd|auth[_-]?token|client[_-]?secret|access[_-]?token)[a-zA-Z0-9_-]*)["']?\s*(?:=|:=|:)\s*(["'`])([^"'`\r\n]{12,160})\2/gi;
+  // Linear-time assignment pattern matching candidate identifier=/"..." assignments.
+  // Sensitivity keyword check and entropy validation happen in JS after matching so long
+  // single-line blobs cannot trigger quadratic regex backtracking across identifier prefixes.
+  private readonly assignmentRegex = /(?<![a-zA-Z0-9_-])["']?([a-zA-Z0-9_-]{3,128})["']?\s*(?::=|[:=])\s*(["'`])([^"'`\r\n]{12,160})\2/g;
+  private readonly sensitiveNameRegex = /(?:api[_-]?key|apikey|secret|token|password|passwd|auth[_-]?token|client[_-]?secret|access[_-]?token)/i;
 
   private readonly knownPlaceholders = new Set([
     'your-api-key',
@@ -85,8 +87,11 @@ export class GenericSecretDetector implements Detector {
 
     while ((match = this.assignmentRegex.exec(text)) !== null) {
       const varName = match[1];
-      const quote = match[2];
       const rawValue = match[3];
+
+      if (!this.sensitiveNameRegex.test(varName)) {
+        continue;
+      }
 
       // Exclude variable names that are clearly not storing secret values (e.g. token_type, token_expiry, password_length)
       const lowerVar = varName.toLowerCase();
@@ -151,10 +156,9 @@ export class GenericSecretDetector implements Detector {
         continue;
       }
 
-      // Calculate location of the value within the file
-      // match.index is start of the whole match, value starts after varName + separator + quote
-      const quoteIndex = match[0].indexOf(quote, varName.length);
-      const valueStartIndex = match.index + quoteIndex + 1;
+      // Calculate location of the value within the file:
+      // match[0] always ends with `${quote}${rawValue}${quote}`, so opening quote is exact.
+      const valueStartIndex = match.index + match[0].length - rawValue.length - 1;
       const valueEndIndex = valueStartIndex + rawValue.length;
       const range = lineIndex.getRange(valueStartIndex, valueEndIndex);
 

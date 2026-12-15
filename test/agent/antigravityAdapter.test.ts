@@ -340,11 +340,10 @@ describe('Antigravity Agent Bridge Adapter & Standalone CLI (Unit + Fixture + St
       assert.ok(redacted.includes('[REDACTED by Leak Shield:'));
     });
 
-    it('withholds unscanned tail on oversized PostToolUse output and withholds ENTIRE output on regex timeout', async function () {
+    it('withholds ENTIRE PostToolUse output on oversized payload and on regex timeout', async function () {
       this.timeout(10000);
       const aws = buildAwsKey('POST');
-      const prefix = `aws=${aws}\n`;
-      const full = prefix + 'log-line\n'.repeat(200);
+      const full = `SAFE_PREFIX_MARKER\naws=${aws}\n` + 'log-line\n'.repeat(200);
       const resTrunc = await handleAntigravityHook(
         'PostToolUse',
         {
@@ -358,8 +357,9 @@ describe('Antigravity Agent Bridge Adapter & Standalone CLI (Unit + Fixture + St
       );
       assert.strictEqual(resTrunc.outcome, 'incomplete');
       const outTrunc = (resTrunc.output as any).overwriteResult;
+      assert.ok(!outTrunc.includes('SAFE_PREFIX_MARKER'));
       assert.ok(!outTrunc.includes(aws));
-      assert.ok(outTrunc.includes('unscanned tail withheld'));
+      assert.ok(outTrunc.includes('entire result withheld'));
 
       // Timeout path: simulate slow custom regex with short customRegexTimeoutMs
       const slowPattern = '(?=a+a+a+b)a+';
@@ -381,6 +381,62 @@ describe('Antigravity Agent Bridge Adapter & Standalone CLI (Unit + Fixture + St
       assert.ok(outTime.includes('timed out'));
     });
 
+    it('withholds ENTIRE PostToolUse result when secrets cross the 512 KB maxPayloadBytes boundary (built-in and custom-pattern)', async function () {
+      this.timeout(15000);
+      const maxBytes = 512 * 1024;
+
+      // 1. Built-in GitHub token crossing the 524,288-byte boundary (starts 6 bytes before, ends 34 bytes after)
+      const gh = buildGhToken();
+      const builtInHeader = 'BUILTIN_PREFIX_TEXT\n';
+      const builtInPad = 'B'.repeat(maxBytes - builtInHeader.length - 6);
+      const builtInPayload = `${builtInHeader}${builtInPad}${gh}\nAFTER_BOUNDARY`;
+
+      const builtInRes = await handleAntigravityHook(
+        'PostToolUse',
+        {
+          cwd: workspaceDir,
+          toolCall: { id: 'p5', name: 'read_file', args: { Path: 'large.log' } },
+          result: builtInPayload,
+        },
+        makeLoadedPolicy()
+      );
+      assert.strictEqual(builtInRes.outcome, 'incomplete');
+      const builtInOut = (builtInRes.output as any).overwriteResult as string;
+      assert.ok(typeof builtInOut === 'string');
+      assert.ok(!builtInOut.includes('BUILTIN_PREFIX_TEXT'));
+      assert.ok(!builtInOut.includes('ghp_1111'));
+      assert.ok(!builtInOut.includes(gh));
+      assert.ok(builtInOut.includes(`maxPayloadBytes (${maxBytes} bytes)`));
+      assert.ok(builtInOut.includes('entire result withheld'));
+
+      // 2. Custom-pattern token crossing the 524,288-byte boundary
+      const customSecret = ['corp', 'live', '1234567890abcdefghij'].join('_');
+      const customHeader = 'CUSTOM_PREFIX_TEXT\n';
+      const customPad = 'C'.repeat(maxBytes - customHeader.length - 8);
+      const customPayload = `${customHeader}${customPad}${customSecret}\nAFTER_BOUNDARY`;
+
+      const customRes = await handleAntigravityHook(
+        'PostToolUse',
+        {
+          cwd: workspaceDir,
+          toolCall: { id: 'p6', name: 'read_file', args: { Path: 'custom-large.log' } },
+          result: customPayload,
+        },
+        makeLoadedPolicy((p) => {
+          p.scanner.customPatterns = [
+            { id: 'corp', name: 'Corp Token', regex: 'corp_live_[0-9a-zA-Z]{20}', confidence: 'high' },
+          ];
+        })
+      );
+      assert.strictEqual(customRes.outcome, 'incomplete');
+      const customOut = (customRes.output as any).overwriteResult as string;
+      assert.ok(typeof customOut === 'string');
+      assert.ok(!customOut.includes('CUSTOM_PREFIX_TEXT'));
+      assert.ok(!customOut.includes('corp_live_'));
+      assert.ok(!customOut.includes(customSecret));
+      assert.ok(customOut.includes('entire result withheld'));
+    });
+
     it('fails open on corrupt policy with unverified outcome & warnings', async () => {
       const invalidLoad: PolicyLoadResult = {
         policy: createDefaultPolicy(),
@@ -398,6 +454,195 @@ describe('Antigravity Agent Bridge Adapter & Standalone CLI (Unit + Fixture + St
       assert.strictEqual(res.outcome, 'unverified');
       assert.strictEqual((res.output as any).decision, 'allow');
       assert.ok(res.warnings.some((w) => w.includes('unverified')));
+    });
+  });
+
+  describe('Policy Action Matrix (allow / ask / deny across all events)', () => {
+    it('covers allow, ask (conservative terminate), and deny for PreInvocation prompts', async () => {
+      const aws = buildAwsKey('MAT1');
+
+      const allowRes = await handleAntigravityHook(
+        'PreInvocation',
+        { cwd: workspaceDir, lastUserInput: `prompt with ${aws}` },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.prompt = 'allow';
+        })
+      );
+      assert.deepStrictEqual(allowRes.output, {});
+      assert.strictEqual(allowRes.outcome, 'allow');
+
+      const askRes = await handleAntigravityHook(
+        'PreInvocation',
+        { cwd: workspaceDir, lastUserInput: `prompt with ${aws}` },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.prompt = 'ask';
+        })
+      );
+      assert.strictEqual((askRes.output as any).terminationBehavior, 'terminate');
+      assert.strictEqual(askRes.outcome, 'blocked');
+      assert.ok(
+        (askRes.output as any).injectSteps[0].errorMessage.userMessage.includes('mapped from configured "ask"')
+      );
+
+      const denyRes = await handleAntigravityHook(
+        'PreInvocation',
+        { cwd: workspaceDir, lastUserInput: `prompt with ${aws}` },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.prompt = 'deny';
+        })
+      );
+      assert.strictEqual((denyRes.output as any).terminationBehavior, 'terminate');
+      assert.strictEqual(denyRes.outcome, 'blocked');
+    });
+
+    it('covers allow, ask (maps to force_ask prompt), and deny for PreToolUse fileRead and toolArgs', async () => {
+      const envFile = path.join(workspaceDir, '.env');
+      const gh = buildGhToken();
+
+      // fileRead: allow / ask / deny on sensitive path
+      const readAllow = await handleAntigravityHook(
+        'PreToolUse',
+        { cwd: workspaceDir, workspacePaths: [workspaceDir], toolCall: { name: 'read_file', args: { Path: envFile } } },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.fileRead = 'allow';
+        })
+      );
+      assert.strictEqual((readAllow.output as any).decision, 'allow');
+      assert.strictEqual(readAllow.outcome, 'allow');
+
+      const readAsk = await handleAntigravityHook(
+        'PreToolUse',
+        { cwd: workspaceDir, workspacePaths: [workspaceDir], toolCall: { name: 'read_file', args: { Path: envFile } } },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.fileRead = 'ask';
+        })
+      );
+      assert.strictEqual((readAsk.output as any).decision, 'force_ask');
+      assert.strictEqual(readAsk.outcome, 'asked');
+
+      const readDeny = await handleAntigravityHook(
+        'PreToolUse',
+        { cwd: workspaceDir, workspacePaths: [workspaceDir], toolCall: { name: 'read_file', args: { Path: envFile } } },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.fileRead = 'deny';
+        })
+      );
+      assert.strictEqual((readDeny.output as any).decision, 'deny');
+      assert.strictEqual(readDeny.outcome, 'blocked');
+
+      // Immutable symlink-escape invariant remains denied even when fileRead is 'allow'
+      const escapedLink = path.join(workspaceDir, 'escape-link.txt');
+      const outsideSecret = path.join(outsideDir, 'secret.txt');
+      fs.writeFileSync(outsideSecret, 'TOP_SECRET=1');
+      fs.symlinkSync(outsideSecret, escapedLink);
+      const escapeRes = await handleAntigravityHook(
+        'PreToolUse',
+        { cwd: workspaceDir, workspacePaths: [workspaceDir], toolCall: { name: 'read_file', args: { Path: escapedLink } } },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.fileRead = 'allow';
+        })
+      );
+      assert.strictEqual((escapeRes.output as any).decision, 'deny');
+      assert.strictEqual(escapeRes.outcome, 'blocked');
+
+      // toolArgs: allow / ask / deny on MCP/write args and run_command env dump
+      const argsAllow = await handleAntigravityHook(
+        'PreToolUse',
+        { cwd: workspaceDir, toolCall: { name: 'write_file', args: { Path: 'a.ts', Content: `t="${gh}"` } } },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.toolArgs = 'allow';
+        })
+      );
+      assert.strictEqual((argsAllow.output as any).decision, 'allow');
+
+      const argsAsk = await handleAntigravityHook(
+        'PreToolUse',
+        { cwd: workspaceDir, toolCall: { name: 'write_file', args: { Path: 'a.ts', Content: `t="${gh}"` } } },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.toolArgs = 'ask';
+        })
+      );
+      assert.strictEqual((argsAsk.output as any).decision, 'force_ask');
+      assert.strictEqual(argsAsk.outcome, 'asked');
+
+      const cmdEnvAsk = await handleAntigravityHook(
+        'PreToolUse',
+        { cwd: workspaceDir, workspacePaths: [workspaceDir], toolCall: { name: 'run_command', args: { CommandLine: 'printenv' } } },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.toolArgs = 'ask';
+        })
+      );
+      assert.strictEqual((cmdEnvAsk.output as any).decision, 'force_ask');
+      assert.strictEqual(cmdEnvAsk.outcome, 'asked');
+
+      const cmdCatAsk = await handleAntigravityHook(
+        'PreToolUse',
+        { cwd: workspaceDir, workspacePaths: [workspaceDir], toolCall: { name: 'run_command', args: { CommandLine: 'cat .env' } } },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.fileRead = 'ask';
+        })
+      );
+      assert.strictEqual((cmdCatAsk.output as any).decision, 'force_ask');
+      assert.strictEqual(cmdCatAsk.outcome, 'asked');
+
+      const argsDeny = await handleAntigravityHook(
+        'PreToolUse',
+        { cwd: workspaceDir, toolCall: { name: 'write_file', args: { Path: 'a.ts', Content: `t="${gh}"` } } },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.toolArgs = 'deny';
+        })
+      );
+      assert.strictEqual((argsDeny.output as any).decision, 'deny');
+      assert.strictEqual(argsDeny.outcome, 'blocked');
+    });
+
+    it('covers allow, ask (conservatively enforces overwriteResult), and deny for PostToolUse toolOutput', async () => {
+      const gh = buildGhToken();
+
+      const outAllow = await handleAntigravityHook(
+        'PostToolUse',
+        { cwd: workspaceDir, toolCall: { name: 'read_file' }, result: `TOKEN=${gh}` },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.toolOutput = 'allow';
+        })
+      );
+      assert.deepStrictEqual(outAllow.output, {});
+      assert.strictEqual(outAllow.outcome, 'allow');
+
+      // Configured 'ask' has no PostToolUse approval prompt; never treats finding as clean
+      const outAsk = await handleAntigravityHook(
+        'PostToolUse',
+        { cwd: workspaceDir, toolCall: { name: 'read_file' }, result: `TOKEN=${gh}` },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.toolOutput = 'ask';
+        })
+      );
+      assert.strictEqual(outAsk.outcome, 'redacted');
+      assert.ok(typeof (outAsk.output as any).overwriteResult === 'string');
+      assert.ok(!(outAsk.output as any).overwriteResult.includes(gh));
+      assert.ok(outAsk.warnings.some((w) => w.includes('no interactive approval gate')));
+
+      // Clean output with 'ask' emits no false warning and leaves {} intact
+      const cleanAsk = await handleAntigravityHook(
+        'PostToolUse',
+        { cwd: workspaceDir, toolCall: { name: 'read_file' }, result: 'all tests green' },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.toolOutput = 'ask';
+        })
+      );
+      assert.deepStrictEqual(cleanAsk.output, {});
+      assert.strictEqual(cleanAsk.outcome, 'allow');
+      assert.strictEqual(cleanAsk.warnings.length, 0);
+
+      const outDeny = await handleAntigravityHook(
+        'PostToolUse',
+        { cwd: workspaceDir, toolCall: { name: 'read_file' }, result: `TOKEN=${gh}` },
+        makeLoadedPolicy((p) => {
+          p.agentPolicy.events.toolOutput = 'deny';
+        })
+      );
+      assert.strictEqual(outDeny.outcome, 'redacted');
+      assert.ok(!(outDeny.output as any).overwriteResult.includes(gh));
     });
   });
 
@@ -513,6 +758,56 @@ describe('Antigravity Agent Bridge Adapter & Standalone CLI (Unit + Fixture + St
         });
       });
       await Promise.all(parallelStdinCalls);
+
+      // 5. Stdin exceeding 4 MB reader limit for ALL three events -> single conservative valid JSON line, exit 0, zero raw-secret leak
+      const hugeSecret = buildStripeToken();
+      const overFourMbPayload = JSON.stringify({
+        lastUserInput: `${hugeSecret} ${'X'.repeat(4 * 1024 * 1024 + 4096)}`,
+        toolCall: { name: 'write_file', args: { Content: hugeSecret } },
+        result: `${hugeSecret} ${'Y'.repeat(4 * 1024 * 1024 + 4096)}`,
+      });
+      assert.ok(Buffer.byteLength(overFourMbPayload, 'utf8') > 4 * 1024 * 1024);
+
+      const preInvHuge = spawnSync(
+        process.execPath,
+        [bridgeCopy, '--adapter', 'antigravity', '--event', 'PreInvocation', '--policy', policyPath],
+        { input: overFourMbPayload, encoding: 'utf8' }
+      );
+      assert.strictEqual(preInvHuge.status, 0);
+      assert.strictEqual(preInvHuge.stdout.trim().split('\n').length, 1);
+      const preInvJson = JSON.parse(preInvHuge.stdout);
+      assert.strictEqual(preInvJson.terminationBehavior, 'terminate');
+      assert.ok(preInvJson.injectSteps[0].errorMessage.userMessage.includes('safety limit'));
+      assert.ok(!preInvHuge.stdout.includes(hugeSecret));
+      assert.ok(!preInvHuge.stderr.includes(hugeSecret));
+
+      const preToolHuge = spawnSync(
+        process.execPath,
+        [bridgeCopy, '--adapter', 'antigravity', '--event', 'PreToolUse', '--policy', policyPath],
+        { input: overFourMbPayload, encoding: 'utf8' }
+      );
+      assert.strictEqual(preToolHuge.status, 0);
+      assert.strictEqual(preToolHuge.stdout.trim().split('\n').length, 1);
+      const preToolJson = JSON.parse(preToolHuge.stdout);
+      assert.strictEqual(preToolJson.decision, 'deny');
+      assert.ok(preToolJson.reason.includes('safety limit'));
+      assert.ok(!preToolHuge.stdout.includes(hugeSecret));
+      assert.ok(!preToolHuge.stderr.includes(hugeSecret));
+
+      const postToolHuge = spawnSync(
+        process.execPath,
+        [bridgeCopy, '--adapter', 'antigravity', '--event', 'PostToolUse', '--policy', policyPath],
+        { input: overFourMbPayload, encoding: 'utf8' }
+      );
+      assert.strictEqual(postToolHuge.status, 0);
+      assert.strictEqual(postToolHuge.stdout.trim().split('\n').length, 1);
+      const postToolJson = JSON.parse(postToolHuge.stdout);
+      assert.strictEqual(
+        postToolJson.overwriteResult,
+        '[Leak Shield: output withheld because hook payload exceeded the safety limit]'
+      );
+      assert.ok(!postToolHuge.stdout.includes(hugeSecret));
+      assert.ok(!postToolHuge.stderr.includes(hugeSecret));
     });
   });
 });

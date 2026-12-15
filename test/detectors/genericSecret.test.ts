@@ -5,7 +5,8 @@ describe('Generic Secret Detector', () => {
   const detector = new GenericSecretDetector(3.2);
 
   it('detects generic high-entropy secret assignments', () => {
-    const code = 'const API_KEY = "8fK2p9LmQz5vX1wR4tY7nB0cE3jA6sD9";';
+    const syntheticKey = ['8fK2p9Lm', 'Qz5vX1wR', '4tY7nB0c', 'E3jA6sD9'].join('');
+    const code = `const API_KEY = "${syntheticKey}";`;
     const findings = detector.detect(code);
 
     assert.strictEqual(findings.length, 1);
@@ -16,7 +17,8 @@ describe('Generic Secret Detector', () => {
   });
 
   it('detects token assignments with colon syntax (e.g. JSON or object literal)', () => {
-    const json = '{"client_secret": "k9LmQz5vX1wR4tY7nB0cE3jA6sD9"}';
+    const syntheticSecret = ['k9LmQz5v', 'X1wR4tY7', 'nB0cE3jA', '6sD9'].join('');
+    const json = `{"client_secret": "${syntheticSecret}"}`;
     const findings = detector.detect(json);
 
     assert.strictEqual(findings.length, 1);
@@ -65,5 +67,23 @@ describe('Generic Secret Detector', () => {
     const code = 'const token_type = "Bearer"; const token_length = "32";';
     const findings = detector.detect(code);
     assert.strictEqual(findings.length, 0);
+  });
+
+  it('completes in linear time on adversarial 512 KB single-line inputs without ReDoS hang', () => {
+    const halfMb = 512 * 1024;
+    const adversarialInputs = [
+      'B'.repeat(halfMb),
+      'a_'.repeat(halfMb / 2),
+      'x='.repeat(halfMb / 2),
+      'const secret = '.repeat(30000),
+    ];
+
+    for (const input of adversarialInputs) {
+      const start = Date.now();
+      const findings = detector.detect(input);
+      const elapsedMs = Date.now() - start;
+      assert.strictEqual(findings.length, 0);
+      assert.ok(elapsedMs < 500, `GenericSecretDetector took ${elapsedMs}ms on 512KB input`);
+    }
   });
 });
