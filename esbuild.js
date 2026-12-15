@@ -41,18 +41,33 @@ async function main() {
     logLevel: 'info',
   });
 
+  const agentBridgeCtx = await esbuild.context({
+    entryPoints: ['src/agent/bridgeCli.ts'],
+    bundle: true,
+    format: 'cjs',
+    minify: isProduction,
+    sourcemap: false,
+    sourcesContent: false,
+    platform: 'node',
+    outfile: 'dist/agentBridge.js',
+    logLevel: 'info',
+  });
+
   if (isWatch) {
     await extensionCtx.watch();
     await hookRunnerCtx.watch();
     await regexWorkerCtx.watch();
+    await agentBridgeCtx.watch();
     console.log('Watching for changes...');
   } else {
     await extensionCtx.rebuild();
     await hookRunnerCtx.rebuild();
     await regexWorkerCtx.rebuild();
+    await agentBridgeCtx.rebuild();
     await extensionCtx.dispose();
     await hookRunnerCtx.dispose();
     await regexWorkerCtx.dispose();
+    await agentBridgeCtx.dispose();
   }
 }
 
