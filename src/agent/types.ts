@@ -65,12 +65,107 @@ export type AntigravityHookOutput =
   | AntigravityPostToolUseOutput
   | Record<string, never>;
 
-export type AntigravityHookHealthState =
-  | 'protection_enforced'
-  | 'detection_ask_only'
-  | 'configured_unverified'
-  | 'hook_missing_or_unhealthy'
-  | 'not_configured';
+export type AntigravityCliHealthState =
+  | 'not_configured'
+  | 'configured_verification_pending'
+  | 'cli_hooks_loaded_verified'
+  | 'output_redaction_ordering_unverified'
+  | 'hook_missing_or_unhealthy';
+
+export type AntigravityHookHealthState = AntigravityCliHealthState;
+
+export type AntigravityDesktopHealthState =
+  | 'not_configured'
+  | 'configured_independently_unverified'
+  | 'hook_missing_or_unhealthy';
+
+export interface AntigravityCommandHookHandler {
+  type: 'command';
+  command: string;
+  timeout?: number;
+  disabled?: boolean;
+  enabled?: boolean;
+  [extraKey: string]: unknown;
+}
+
+export interface AntigravityMatcherGroup {
+  matcher: string;
+  hooks: AntigravityCommandHookHandler[];
+  disabled?: boolean;
+  enabled?: boolean;
+  [extraKey: string]: unknown;
+}
+
+export interface AntigravityHookGroupEntry {
+  enabled?: boolean;
+  disabled?: boolean;
+  PreInvocation?: AntigravityCommandHookHandler[];
+  PreToolUse?: AntigravityMatcherGroup[];
+  PostToolUse?: AntigravityMatcherGroup[];
+  [extraKey: string]: unknown;
+}
+
+export type AntigravityHooksConfigMap = Record<string, AntigravityHookGroupEntry>;
+
+export interface AgyDiscoveryResult {
+  found: boolean;
+  cliPath?: string;
+  version?: string;
+  checkedCandidates: string[];
+  error?: string;
+}
+
+export interface SiblingPostToolUseHook {
+  name: string;
+  source?: string;
+  enabled: boolean;
+  position: 'before' | 'after' | 'unknown';
+}
+
+export interface ParsedAgyHooksVerification {
+  verified: boolean;
+  checkedAt?: string;
+  cliPath?: string;
+  cliVersion?: string;
+  leakShieldPresent: boolean;
+  leakShieldEnabled: boolean;
+  eventsLoaded: AntigravityHookEventName[];
+  loadedCommands: Partial<Record<AntigravityHookEventName, string>>;
+  staleCommandMismatch: boolean;
+  siblingPostToolUseHooks: SiblingPostToolUseHook[];
+  error?: string;
+  timedOut?: boolean;
+  rawParseFailed?: boolean;
+}
+
+export interface EventEffectiveBehavior {
+  event: 'PreInvocation' | 'PreToolUse (fileRead)' | 'PreToolUse (toolArgs)' | 'PostToolUse';
+  configuredAction: 'allow' | 'ask' | 'deny';
+  effectiveSummary: string;
+  interactivePrompt: boolean;
+}
+
+export interface AntigravityProtectionHealth {
+  cliState: AntigravityCliHealthState;
+  desktopState: AntigravityDesktopHealthState;
+  cliStatusLabel: string;
+  desktopStatusLabel: string;
+  outputRedactionOrderingUnverified: boolean;
+  orderingWarning?: string;
+  repairNeeded: boolean;
+  configuredInHooksJson: boolean;
+  hooksJsonValid: boolean;
+  hooksJsonPath: string;
+  runnerHealthy: boolean;
+  nodeCompatible: boolean;
+  policyValid: boolean;
+  verificationCached: boolean;
+  verificationPending: boolean;
+  perEventBehavior: EventEffectiveBehavior[];
+  siblingPostToolUseHooks: SiblingPostToolUseHook[];
+  reasons: string[];
+  warnings: string[];
+}
 
 export interface AgentBridgeHealthReport {
   ok: boolean;

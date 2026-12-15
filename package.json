@@ -131,6 +131,36 @@
         "title": "Leak Shield: Reset / Import Legacy Settings",
         "category": "Leak Shield",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "leak-shield.enableAntigravityProtection",
+        "title": "Leak Shield: Enable Antigravity Protection",
+        "category": "Leak Shield",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "leak-shield.repairAntigravityProtection",
+        "title": "Leak Shield: Repair Agent Protection",
+        "category": "Leak Shield",
+        "icon": "$(wrench)"
+      },
+      {
+        "command": "leak-shield.verifyAntigravityHooks",
+        "title": "Leak Shield: Verify Loaded Hooks",
+        "category": "Leak Shield",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "leak-shield.openAntigravityHooksConfig",
+        "title": "Leak Shield: Open Hooks Configuration",
+        "category": "Leak Shield",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "leak-shield.uninstallAntigravityProtection",
+        "title": "Leak Shield: Uninstall Agent Protection",
+        "category": "Leak Shield",
+        "icon": "$(trash)"
       }
     ],
     "configuration": {
@@ -267,6 +297,11 @@
             }
           },
           "description": "User-defined custom regex patterns for secret detection."
+        },
+        "leakShield.agentProtection.cliPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional explicit path to the Antigravity CLI executable (agy) for read-only /hooks verification."
         }
       }
     }

@@ -1,9 +1,13 @@
+import { AntigravityProtectionHealth } from '../agent/types';
+
 export interface StatusBarMenuOptions {
   activeFileName?: string;
   findingsCount: number;
   isGitRepo: boolean;
   gitProtectionWorkspaceEnabled: boolean;
   gitProtectionGlobalAutoEnable: boolean;
+  agentProtection?: AntigravityProtectionHealth;
+  agentVerificationInProgress?: boolean;
 }
 
 export interface MenuItemWithAction {
@@ -132,7 +136,113 @@ export function buildStatusBarMenuItems(options: StatusBarMenuOptions): MenuItem
     );
   }
 
-  // 3. Settings & Diagnostic tools section
+  // 3. Agent Protection (Antigravity) section
+  if (options.agentProtection) {
+    const agent = options.agentProtection;
+    items.push({
+      label: 'Agent Protection (Antigravity)',
+      kind: -1,
+    });
+
+    const cliIcon =
+      agent.cliState === 'cli_hooks_loaded_verified'
+        ? '$(pass)'
+        : agent.cliState === 'output_redaction_ordering_unverified' ||
+            agent.cliState === 'configured_verification_pending'
+          ? '$(warning)'
+          : agent.cliState === 'hook_missing_or_unhealthy'
+            ? '$(error)'
+            : '$(circle-slash)';
+
+    items.push({
+      label: `${cliIcon} ${agent.cliStatusLabel}`,
+      description: options.agentVerificationInProgress ? 'Verifying...' : undefined,
+      detail:
+        agent.orderingWarning ||
+        (agent.reasons.length > 0
+          ? agent.reasons.join(' ')
+          : agent.warnings.length > 0
+            ? agent.warnings.join(' ')
+            : agent.cliState === 'not_configured'
+              ? 'Opt in to protect prompts, tool calls, sensitive file reads, and tool outputs'
+              : `Hooks file: ${agent.hooksJsonPath}`),
+    });
+
+    // Always separate Desktop status from CLI verification
+    if (agent.cliState !== 'not_configured') {
+      const desktopIcon =
+        agent.desktopState === 'hook_missing_or_unhealthy' ? '$(error)' : '$(info)';
+      items.push({
+        label: `${desktopIcon} ${agent.desktopStatusLabel}`,
+        detail:
+          agent.desktopState === 'configured_independently_unverified'
+            ? 'Antigravity Desktop is not certified by CLI /hooks verification'
+            : agent.reasons.join(' '),
+      });
+
+      const perEventLine = agent.perEventBehavior
+        .map((e) => `${e.event}: ${e.effectiveSummary}`)
+        .join(' | ');
+      items.push({
+        label: '$(list-tree) Effective Policy Per Event',
+        detail: perEventLine,
+        action: 'leak-shield.openPolicyFile',
+      });
+    }
+
+    if (agent.cliState === 'not_configured') {
+      items.push(
+        {
+          label: '$(shield) Enable Antigravity Protection',
+          detail: 'Preview diff, back up, and configure ~/.gemini/config/hooks.json',
+          action: 'leak-shield.enableAntigravityProtection',
+        },
+        {
+          label: '$(file-code) Open Hooks Configuration',
+          description: '~/.gemini/config/hooks.json',
+          action: 'leak-shield.openAntigravityHooksConfig',
+        }
+      );
+    } else {
+      if (agent.repairNeeded || agent.cliState === 'hook_missing_or_unhealthy') {
+        items.push({
+          label: '$(wrench) Repair Agent Protection',
+          detail: 'Re-stage global runner and repair the "leak-shield" entry in hooks.json',
+          action: 'leak-shield.repairAntigravityProtection',
+        });
+      }
+
+      items.push({
+        label: '$(sync) Verify Loaded Hooks',
+        description: options.agentVerificationInProgress ? 'Running...' : 'agy /hooks',
+        detail: 'Run non-blocking read-only agy -p "/hooks" --output-format json check',
+        action: 'leak-shield.verifyAntigravityHooks',
+      });
+
+      if (!agent.repairNeeded && agent.cliState !== 'hook_missing_or_unhealthy') {
+        items.push({
+          label: '$(wrench) Repair Agent Protection',
+          detail: 'Re-stage global runner and refresh the "leak-shield" hooks entry',
+          action: 'leak-shield.repairAntigravityProtection',
+        });
+      }
+
+      items.push(
+        {
+          label: '$(file-code) Open Hooks Configuration',
+          description: '~/.gemini/config/hooks.json',
+          action: 'leak-shield.openAntigravityHooksConfig',
+        },
+        {
+          label: '$(trash) Uninstall Agent Protection',
+          detail: 'Remove only the "leak-shield" entry from ~/.gemini/config/hooks.json',
+          action: 'leak-shield.uninstallAntigravityProtection',
+        }
+      );
+    }
+  }
+
+  // 4. Settings & Diagnostic tools section
   items.push({
     label: 'Settings',
     kind: -1,

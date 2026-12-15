@@ -1,5 +1,15 @@
 import * as fs from 'fs';
+import * as path from 'path';
 import * as vscode from 'vscode';
+import {
+  getGlobalHooksPath,
+  LEAK_SHIELD_HOOK_KEY,
+  readHooksConfigFile,
+} from './agent/installers/antigravityInstaller';
+import {
+  AntigravityVerificationController,
+  registerAgentProtectionCommands,
+} from './commands/agentProtectionCommands';
 import { registerClearDiagnosticsCommand } from './commands/clearDiagnostics';
 import { registerExplainFindingCommand } from './commands/explainFinding';
 import {
@@ -17,7 +27,7 @@ import {
 } from './remediation/bulkRemediation';
 import { executeRemediationFlow } from './remediation/remediationFlow';
 import { resolveNodeRuntime } from './runtime/nodeResolver';
-import { stageGlobalRunner } from './runtime/runnerInstaller';
+import { getGlobalBinDir, stageGlobalRunner } from './runtime/runnerInstaller';
 import { SecretFinding } from './types';
 import { LeakShieldCodeActionProvider } from './ui/codeActionProvider';
 import { LeakShieldHoverProvider } from './ui/hoverProvider';
@@ -48,6 +58,29 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   }
 
+  // Only refresh staged agentBridge.js if the user has already opted into Antigravity hooks
+  // or already staged agentBridge.js previously (never auto-create hooks.json on activation).
+  const bundledBridgePath = context.asAbsolutePath('dist/agentBridge.js');
+  const bundledWorkerPath = context.asAbsolutePath('dist/regexWorker.js');
+  const stagedBridgePath = path.join(getGlobalBinDir(), 'agentBridge.js');
+  const existingHooksRead = readHooksConfigFile(getGlobalHooksPath());
+  const alreadyOptedInHooks =
+    existingHooksRead.valid &&
+    Object.prototype.hasOwnProperty.call(existingHooksRead.config, LEAK_SHIELD_HOOK_KEY);
+  if (
+    fs.existsSync(bundledBridgePath) &&
+    (alreadyOptedInHooks || fs.existsSync(stagedBridgePath))
+  ) {
+    const node20Res = resolveNodeRuntime({ minMajor: 20 });
+    const extVersion = String(context.extension?.packageJSON?.version || '1.1.0');
+    stageGlobalRunner('agentBridge.js', bundledBridgePath, {
+      version: extVersion,
+      nodePath: node20Res.found ? node20Res.nodePath : undefined,
+      nodeVersion: node20Res.version,
+      workerSourcePath: bundledWorkerPath,
+    });
+  }
+
   const diagnosticManager = new DiagnosticManager();
   context.subscriptions.push(diagnosticManager);
 
@@ -68,12 +101,14 @@ export function activate(context: vscode.ExtensionContext): void {
   const statusBar = new LeakShieldStatusBar(diagnosticManager);
   context.subscriptions.push(statusBar);
 
+  const agentVerifier = new AntigravityVerificationController(context, () => statusBar.update());
+  registerAgentProtectionCommands(context, agentVerifier);
   registerPolicyCommands(context, diagnosticManager, () => statusBar.update());
 
   // Register menu and remediation commands
   context.subscriptions.push(
     vscode.commands.registerCommand('leak-shield.showMenu', async () => {
-      await showStatusBarMenu(diagnosticManager);
+      await showStatusBarMenu(diagnosticManager, agentVerifier);
     }),
 
     vscode.commands.registerCommand(

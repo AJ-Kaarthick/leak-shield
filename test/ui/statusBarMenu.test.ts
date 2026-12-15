@@ -1,9 +1,59 @@
 import * as assert from 'assert';
+import { AntigravityProtectionHealth } from '../../src/agent/types';
 import {
   buildStatusBarMenuItems,
   getStatusBarDisplay,
   StatusBarMenuOptions,
 } from '../../src/ui/statusBarMenuBuilder';
+
+function makeAgentHealth(overrides?: Partial<AntigravityProtectionHealth>): AntigravityProtectionHealth {
+  return {
+    cliState: 'not_configured',
+    desktopState: 'not_configured',
+    cliStatusLabel: 'CLI Hooks: Not Configured',
+    desktopStatusLabel: 'Desktop Hooks: Not Configured',
+    outputRedactionOrderingUnverified: false,
+    repairNeeded: false,
+    configuredInHooksJson: false,
+    hooksJsonValid: true,
+    hooksJsonPath: '/home/user/.gemini/config/hooks.json',
+    runnerHealthy: true,
+    nodeCompatible: true,
+    policyValid: true,
+    verificationCached: false,
+    verificationPending: false,
+    perEventBehavior: [
+      {
+        event: 'PreInvocation',
+        configuredAction: 'deny',
+        effectiveSummary: 'Terminates prompt on finding',
+        interactivePrompt: false,
+      },
+      {
+        event: 'PreToolUse (fileRead)',
+        configuredAction: 'deny',
+        effectiveSummary: 'Denies sensitive reads',
+        interactivePrompt: false,
+      },
+      {
+        event: 'PreToolUse (toolArgs)',
+        configuredAction: 'deny',
+        effectiveSummary: 'Denies secret tool arguments',
+        interactivePrompt: false,
+      },
+      {
+        event: 'PostToolUse',
+        configuredAction: 'deny',
+        effectiveSummary: 'Redacts / withholds output via overwriteResult',
+        interactivePrompt: false,
+      },
+    ],
+    siblingPostToolUseHooks: [],
+    reasons: [],
+    warnings: [],
+    ...overrides,
+  };
+}
 
 describe('Status Bar Menu & Display', () => {
   describe('getStatusBarDisplay', () => {
@@ -148,6 +198,125 @@ describe('Status Bar Menu & Display', () => {
       const settingsItem = items.find((i) => i.action === 'workbench.action.openSettings');
       assert.ok(settingsItem);
       assert.deepStrictEqual(settingsItem.args, ['leakShield']);
+    });
+  });
+
+  describe('Agent Protection (Antigravity) Status Bar Section', () => {
+    it('renders Not Configured state with Enable and Open Hooks actions', () => {
+      const items = buildStatusBarMenuItems({
+        findingsCount: 0,
+        isGitRepo: false,
+        gitProtectionWorkspaceEnabled: false,
+        gitProtectionGlobalAutoEnable: false,
+        agentProtection: makeAgentHealth({ cliState: 'not_configured' }),
+      });
+
+      assert.ok(items.some((i) => i.kind === -1 && i.label === 'Agent Protection (Antigravity)'));
+      assert.ok(items.some((i) => i.label.includes('CLI Hooks: Not Configured')));
+      assert.ok(items.some((i) => i.action === 'leak-shield.enableAntigravityProtection'));
+      assert.ok(items.some((i) => i.action === 'leak-shield.openAntigravityHooksConfig'));
+      assert.strictEqual(
+        items.some((i) => i.action === 'leak-shield.uninstallAntigravityProtection'),
+        false
+      );
+    });
+
+    it('distinguishes Configured / Verification Pending from CLI Loaded / Verified and separates Desktop state', () => {
+      const pendingItems = buildStatusBarMenuItems({
+        findingsCount: 0,
+        isGitRepo: false,
+        gitProtectionWorkspaceEnabled: false,
+        gitProtectionGlobalAutoEnable: false,
+        agentProtection: makeAgentHealth({
+          cliState: 'configured_verification_pending',
+          desktopState: 'configured_independently_unverified',
+          cliStatusLabel: 'CLI Hooks: Configured / Verification Pending',
+          desktopStatusLabel: 'Desktop Hooks: Configured / Independently Unverified',
+          verificationPending: true,
+        }),
+      });
+
+      assert.ok(pendingItems.some((i) => i.label.includes('Configured / Verification Pending')));
+      assert.ok(pendingItems.some((i) => i.label.includes('Desktop Hooks: Configured / Independently Unverified')));
+      assert.strictEqual(
+        pendingItems.some((i) => i.label.includes('Loaded / Verified')),
+        false
+      );
+
+      const verifiedItems = buildStatusBarMenuItems({
+        findingsCount: 0,
+        isGitRepo: false,
+        gitProtectionWorkspaceEnabled: false,
+        gitProtectionGlobalAutoEnable: false,
+        agentProtection: makeAgentHealth({
+          cliState: 'cli_hooks_loaded_verified',
+          desktopState: 'configured_independently_unverified',
+          cliStatusLabel: 'CLI Hooks: Loaded / Verified',
+          desktopStatusLabel: 'Desktop Hooks: Configured / Independently Unverified',
+        }),
+      });
+
+      assert.ok(verifiedItems.some((i) => i.label.includes('CLI Hooks: Loaded / Verified')));
+      assert.ok(verifiedItems.some((i) => i.label.includes('Desktop Hooks: Configured / Independently Unverified')));
+      assert.ok(verifiedItems.some((i) => i.action === 'leak-shield.verifyAntigravityHooks'));
+      assert.ok(verifiedItems.some((i) => i.action === 'leak-shield.repairAntigravityProtection'));
+      assert.ok(verifiedItems.some((i) => i.action === 'leak-shield.uninstallAntigravityProtection'));
+    });
+
+    it('surfaces Output Redaction Ordering Unverified warning and per-event ask behavior accurately', () => {
+      const items = buildStatusBarMenuItems({
+        findingsCount: 0,
+        isGitRepo: false,
+        gitProtectionWorkspaceEnabled: false,
+        gitProtectionGlobalAutoEnable: false,
+        agentProtection: makeAgentHealth({
+          cliState: 'output_redaction_ordering_unverified',
+          desktopState: 'configured_independently_unverified',
+          cliStatusLabel: 'CLI Hooks: Loaded (Output Redaction Ordering Unverified)',
+          desktopStatusLabel: 'Desktop Hooks: Configured / Independently Unverified',
+          outputRedactionOrderingUnverified: true,
+          orderingWarning: 'Output Redaction Ordering Unverified: sibling PostToolUse hook present.',
+          perEventBehavior: [
+            {
+              event: 'PreInvocation',
+              configuredAction: 'ask',
+              effectiveSummary: 'Terminates prompt (no host approval dialog)',
+              interactivePrompt: false,
+            },
+            {
+              event: 'PreToolUse (fileRead)',
+              configuredAction: 'ask',
+              effectiveSummary: 'Prompts user (force_ask)',
+              interactivePrompt: true,
+            },
+            {
+              event: 'PreToolUse (toolArgs)',
+              configuredAction: 'ask',
+              effectiveSummary: 'Prompts user (force_ask)',
+              interactivePrompt: true,
+            },
+            {
+              event: 'PostToolUse',
+              configuredAction: 'ask',
+              effectiveSummary: 'Redacts / withholds output (no host approval gate)',
+              interactivePrompt: false,
+            },
+          ],
+        }),
+      });
+
+      const cliItem = items.find((i) => i.label.includes('Output Redaction Ordering Unverified'));
+      assert.ok(cliItem);
+      assert.ok(cliItem.detail?.includes('Output Redaction Ordering Unverified'));
+      assert.strictEqual(
+        items.some((i) => i.label.includes('CLI Hooks: Loaded / Verified')),
+        false
+      );
+
+      const policyItem = items.find((i) => i.label.includes('Effective Policy Per Event'));
+      assert.ok(policyItem?.detail?.includes('Terminates prompt (no host approval dialog)'));
+      assert.ok(policyItem?.detail?.includes('Prompts user (force_ask)'));
+      assert.ok(policyItem?.detail?.includes('Redacts / withholds output (no host approval gate)'));
     });
   });
 });

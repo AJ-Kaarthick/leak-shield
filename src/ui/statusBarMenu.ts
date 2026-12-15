@@ -1,13 +1,18 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { AntigravityVerificationController } from '../commands/agentProtectionCommands';
 import { DiagnosticManager } from '../diagnostics/diagnosticManager';
 import { isGitProtectionEnabled, resolveGitHooksDirectory } from '../git/gitProtection';
 import { buildStatusBarMenuItems, MenuItemWithAction } from './statusBarMenuBuilder';
 
 /**
- * Presents the interactive native VS Code status-bar QuickPick menu.
+ * Presents the interactive native VS Code status-bar QuickPick menu immediately
+ * without waiting on any blocking `/hooks` subprocess execution.
  */
-export async function showStatusBarMenu(diagnosticManager: DiagnosticManager): Promise<void> {
+export async function showStatusBarMenu(
+  diagnosticManager: DiagnosticManager,
+  agentVerifier?: AntigravityVerificationController
+): Promise<void> {
   const activeEditor = vscode.window.activeTextEditor;
   const hasActiveFile =
     !!activeEditor &&
@@ -31,12 +36,16 @@ export async function showStatusBarMenu(diagnosticManager: DiagnosticManager): P
     config.get<boolean>('gitProtection.enabled', false) ||
     (workspaceRoot ? isGitProtectionEnabled(workspaceRoot) : false);
 
+  const agentProtection = agentVerifier?.getHealth(workspaceRoot);
+
   const menuItems = buildStatusBarMenuItems({
     activeFileName,
     findingsCount: findings.length,
     isGitRepo,
     gitProtectionWorkspaceEnabled,
     gitProtectionGlobalAutoEnable,
+    agentProtection,
+    agentVerificationInProgress: agentVerifier?.isVerifying(),
   });
 
   const quickPick = vscode.window.createQuickPick<MenuItemWithAction & vscode.QuickPickItem>();
