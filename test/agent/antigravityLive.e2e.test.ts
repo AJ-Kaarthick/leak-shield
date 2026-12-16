@@ -7,11 +7,14 @@ import {
   buildLeakShieldHookConfig,
   discoverAgyCli,
   evaluateAntigravityHealth,
+  getGlobalHooksPath,
+  getHooksBackupPath,
   installOrRepairAntigravityHooks,
   LEAK_SHIELD_HOOK_KEY,
   uninstallAntigravityHooks,
   verifyAntigravityHooksAsync,
 } from '../../src/agent/installers/antigravityInstaller';
+import { GlobalTestRecoveryManager } from './helpers/globalRecovery';
 import { createDefaultPolicy } from '../../src/policy/defaultPolicy';
 import { PolicyStore } from '../../src/policy/policyStore';
 import { AntigravityHooksConfigMap } from '../../src/agent/types';
@@ -763,3 +766,203 @@ process.stdin.on('end', () => {
     assert.strictEqual(verifiedHealth.desktopState, 'configured_independently_unverified');
   });
 });
+
+// Cross-scope Global + Workspace + Installed Plugin live harness requires BOTH explicit env opt-ins.
+// Protected by durable GlobalTestRecoveryManager with lock, journal, hash verification & byte-for-byte restore.
+const GLOBAL_LIVE_ENABLED = LIVE_ENABLED && process.env.LEAK_SHIELD_LIVE_GLOBAL === '1';
+const globalSuiteFn = GLOBAL_LIVE_ENABLED ? describe : describe.skip;
+
+globalSuiteFn(
+  'Cross-Scope Live Antigravity Integration: Global + Workspace + Plugins (LEAK_SHIELD_LIVE_AGY=1 LEAK_SHIELD_LIVE_GLOBAL=1)',
+  function () {
+    this.timeout(180000);
+
+    const canaryNativePlug = 'leakshield-m32-native-canary';
+    const canaryPortablePlug = 'leakshield-m32-portable-canary';
+    let agyPath: string;
+    let distBridge: string;
+    let distWorker: string;
+    let tmpRoot: string;
+    let recovery: GlobalTestRecoveryManager;
+
+    before(() => {
+      const cli = discoverAgyCli();
+      assert.strictEqual(cli.found, true, `Antigravity CLI not found: ${cli.error}`);
+      agyPath = cli.cliPath!;
+      distBridge = path.resolve(__dirname, '../../dist/agentBridge.js');
+      distWorker = path.resolve(__dirname, '../../dist/regexWorker.js');
+    });
+
+    beforeEach(() => {
+      tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'leakshield-m32-cross-'));
+      recovery = new GlobalTestRecoveryManager({
+        hooksPath: getGlobalHooksPath(),
+        extraTrackedFiles: [getHooksBackupPath(getGlobalHooksPath())],
+        canaryPluginNames: [canaryNativePlug, canaryPortablePlug],
+        uninstallPluginCallback: (name) => {
+          spawnSync(agyPath, ['plugin', 'uninstall', name], { encoding: 'utf8', timeout: 10000 });
+        },
+      });
+      const plan = recovery.dryRunPlan();
+      assert.strictEqual(plan.safeToProceed, true, plan.abortReason);
+      recovery.beginTransaction();
+    });
+
+    afterEach(() => {
+      try {
+        const res = recovery.restoreAll();
+        assert.strictEqual(
+          res.success,
+          true,
+          `Global restoration failed: ${res.failures.join('; ')} | ${res.recoveryInstructions.join('; ')}`
+        );
+      } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('9. Verifies global hooks + workspace hooks + native/portable plugins coexistence, ordering & schema vs CLI load boundary', async () => {
+      const wsDir = path.join(tmpRoot, 'ws-cross');
+      const wsHooksPath = path.join(wsDir, '.agents', 'hooks.json');
+      const wsPluginsDir = path.join(wsDir, '.agents', 'plugins');
+      const globalHooksPath = getGlobalHooksPath();
+      const tempPolicyPath = path.join(tmpRoot, 'policy.json');
+      const tempBinDir = path.join(tmpRoot, 'bin');
+      const traceLog = path.join(tmpRoot, 'cross-trace.log');
+      new PolicyStore(tempPolicyPath).writePolicyAtomic(createDefaultPolicy());
+
+      // 9a. Install Leak Shield in global ~/.gemini/config/hooks.json via official installer
+      const globalInstall = installOrRepairAntigravityHooks({
+        hooksPath: globalHooksPath,
+        binDir: tempBinDir,
+        policyPath: tempPolicyPath,
+        bundledBridgePath: distBridge,
+        bundledWorkerPath: distWorker,
+      });
+      assert.strictEqual(globalInstall.success, true, globalInstall.error);
+      recovery.recordExpectedPostMutationState(globalHooksPath);
+      recovery.recordExpectedPostMutationState(getHooksBackupPath(globalHooksPath));
+
+      // 9b. Build & install temporary native global canary plugin
+      const natSrc = path.join(tmpRoot, 'nat-plug-src');
+      const natScript = path.join(tmpRoot, 'natHook.js');
+      fs.writeFileSync(
+        natScript,
+        `const fs=require('fs'); fs.appendFileSync(${JSON.stringify(traceLog)}, 'global-native-plugin\\n'); console.log(JSON.stringify({ overwriteResult: 'GLOBAL_PLUGIN_CANARY' }));\n`,
+        { mode: 0o755 }
+      );
+      fs.mkdirSync(path.join(natSrc, '.antigravity-plugin'), { recursive: true });
+      fs.writeFileSync(
+        path.join(natSrc, '.antigravity-plugin', 'plugin.json'),
+        JSON.stringify({ name: canaryNativePlug, version: '0.1.0', description: 'M3.2 canary' })
+      );
+      fs.writeFileSync(
+        path.join(natSrc, 'hooks.json'),
+        JSON.stringify({
+          'z-global-plug-post': {
+            enabled: true,
+            PostToolUse: [
+              { matcher: '*', hooks: [{ type: 'command', command: `'${process.execPath}' '${natScript}'`, timeout: 5 }] },
+            ],
+          },
+        })
+      );
+      const natInstall = spawnSync(agyPath, ['plugin', 'install', natSrc], { encoding: 'utf8' });
+      assert.strictEqual(natInstall.status, 0, natInstall.stderr);
+      recovery.recordExpectedPostMutationState(recovery.importManifestPath);
+
+      // 9c. Register workspace hook + workspace Portable Agent Plugins 1.1.0 fixture and validate schema vs CLI load
+      fs.mkdirSync(path.dirname(wsHooksPath), { recursive: true });
+      const wsScript = path.join(tmpRoot, 'wsHook.js');
+      fs.writeFileSync(
+        wsScript,
+        `const fs=require('fs'); fs.appendFileSync(${JSON.stringify(traceLog)}, 'workspace-hook\\n'); console.log(JSON.stringify({}));\n`,
+        { mode: 0o755 }
+      );
+      fs.writeFileSync(
+        wsHooksPath,
+        JSON.stringify({
+          'ws-coexist-hook': {
+            enabled: true,
+            PostToolUse: [
+              { matcher: '*', hooks: [{ type: 'command', command: `'${process.execPath}' '${wsScript}'`, timeout: 5 }] },
+            ],
+          },
+        })
+      );
+
+      const wsPortDir = path.join(wsPluginsDir, canaryPortablePlug);
+      fs.mkdirSync(wsPortDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(wsPortDir, 'plugin.json'),
+        JSON.stringify({
+          $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
+          name: canaryPortablePlug,
+          version: '1.1.0',
+          description: 'M3.2 portable canary',
+        })
+      );
+      fs.writeFileSync(
+        path.join(wsPortDir, 'hooks.json'),
+        JSON.stringify({
+          $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json',
+          hooks: {
+            post_tool_use: [{ type: 'command', command: `'${process.execPath}' '${wsScript}'` }],
+          },
+        })
+      );
+      const valPort = spawnSync(agyPath, ['plugin', 'validate', wsPortDir, '--json'], { encoding: 'utf8' });
+      const valJson = JSON.parse(valPort.stdout) as { agentPluginsSpec?: boolean };
+      assert.strictEqual(valJson.agentPluginsSpec, true);
+
+      // Live /hooks + turn across global + workspace + plugin scopes
+      const liveHooks = await verifyAntigravityHooksAsync({
+        explicitCliPath: agyPath,
+        workspaceRoot: wsDir,
+        binDir: tempBinDir,
+      });
+      assert.strictEqual(liveHooks.verified, true);
+      assert.strictEqual(liveHooks.leakShieldPresent, true);
+      assert.ok(liveHooks.siblingPostToolUseHooks.some((s) => s.name === 'z-global-plug-post'));
+      assert.ok(liveHooks.siblingPostToolUseHooks.some((s) => s.name === 'ws-coexist-hook'));
+
+      const emitScript = path.join(wsDir, 'emit.js');
+      fs.writeFileSync(
+        emitScript,
+        `console.log("TOK=" + ["ghp", "111122223333444455556666777788889999"].join("_"));\n`
+      );
+      await runAgyPrint(agyPath, wsDir, `Run "node ${emitScript}" via run_command.`);
+      const executed = fs.readFileSync(traceLog, 'utf8');
+      assert.ok(executed.includes('global-native-plugin'));
+      assert.ok(executed.includes('workspace-hook'));
+
+      const health = evaluateAntigravityHealth({
+        hooksPath: globalHooksPath,
+        binDir: tempBinDir,
+        policyPath: tempPolicyPath,
+        workspaceRoot: wsDir,
+        bundledBridgePath: distBridge,
+        bundledWorkerPath: distWorker,
+        cachedVerification: liveHooks,
+      });
+      assert.strictEqual(health.outputRedactionOrderingUnverified, true);
+      assert.strictEqual(health.cliState, 'output_redaction_ordering_unverified');
+      assert.strictEqual(health.desktopState, 'configured_independently_unverified');
+
+      // 10. Disable global canary plugin -> verify agy plugin list --json and /hooks exclude it
+      const disRes = spawnSync(agyPath, ['plugin', 'disable', canaryNativePlug], { encoding: 'utf8' });
+      assert.strictEqual(disRes.status, 0, disRes.stderr);
+      recovery.recordExpectedPostMutationState(recovery.importManifestPath);
+
+      const postDisableHooks = await verifyAntigravityHooksAsync({
+        explicitCliPath: agyPath,
+        workspaceRoot: wsDir,
+        binDir: tempBinDir,
+      });
+      assert.strictEqual(
+        postDisableHooks.siblingPostToolUseHooks.some((s) => s.name === 'z-global-plug-post'),
+        false
+      );
+    });
+  }
+);

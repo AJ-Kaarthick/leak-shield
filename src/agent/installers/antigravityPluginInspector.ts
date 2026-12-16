@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   InstalledAgyPluginRecord,
+  ParsedAgyHooksVerification,
   PluginHookSchemaKind,
   PluginHookScope,
   PluginInspectionSummary,
@@ -16,6 +17,7 @@ export interface PluginInspectorOptions {
   workspaceRoot?: string;
   cliPath?: string;
   env?: NodeJS.ProcessEnv;
+  cachedVerification?: ParsedAgyHooksVerification;
   pluginListOverride?: InstalledAgyPluginRecord[];
   cliListError?: string;
 }
@@ -633,22 +635,6 @@ function inspectPluginDirectory(
     };
   }
 
-  // If global plugin active/disabled state could not be determined, never assume harmless
-  if (activeState === undefined) {
-    return {
-      siblings: [],
-      disabledHookGroupsExcluded,
-      unverifiedPlugin: {
-        name: effectiveName,
-        scope,
-        reason:
-          activeStateReason ||
-          `Plugin "${effectiveName}" (${scope}) defines root hooks.json, but its active enabled state could not be verified.`,
-      },
-      informationalNotes,
-    };
-  }
-
   const parseRes =
     schemaKind === 'portable-agent-plugins-1.1'
       ? parsePortableAgentPluginHooks(effectiveName, rootHooksPath, parsedHooks.value, scope)
@@ -665,6 +651,23 @@ function inspectPluginDirectory(
         name: effectiveName,
         scope,
         reason: parseRes.unverifiedReason || `Unrecognized hooks schema in "${effectiveName}".`,
+      },
+      informationalNotes,
+    };
+  }
+
+  // If plugin active/disabled state could not be determined from host evidence, never assume
+  // harmless or active solely from directory existence: flag unverified + include parsed risks.
+  if (activeState === undefined) {
+    return {
+      siblings: parseRes.siblings,
+      disabledHookGroupsExcluded,
+      unverifiedPlugin: {
+        name: effectiveName,
+        scope,
+        reason:
+          activeStateReason ||
+          `Plugin "${effectiveName}" (${scope}) defines root hooks.json, but its active enabled state could not be verified.`,
       },
       informationalNotes,
     };
@@ -775,17 +778,55 @@ export function inspectInstalledPlugins(options?: PluginInspectorOptions): Plugi
   }
 
   // 2. Workspace plugins (<workspaceRoot>/.agents/plugins/)
-  // NOTE: `agy plugin list --json` lists global plugins only; workspace plugins are loaded
-  // directly from `<workspaceRoot>/.agents/plugins/<name>/hooks.json` by Antigravity CLI/App.
+  // NOTE: `agy plugin list --json` lists global plugins only; workspace plugin loading must
+  // be confirmed via live `/hooks` evidence rather than inferred solely from folder existence.
   let workspacePluginsChecked = 0;
   if (options?.workspaceRoot) {
     const wsPluginsDir = getWorkspacePluginsDir(options.workspaceRoot);
+    const verifiedSources = new Set<string>(
+      (options.cachedVerification?.verified ? options.cachedVerification.loadedSources || [] : []).map(
+        (s) => path.resolve(s)
+      )
+    );
+    if (options.cachedVerification?.verified) {
+      for (const s of options.cachedVerification.siblingPostToolUseHooks) {
+        if (s.source) {
+          verifiedSources.add(path.resolve(s.source));
+        }
+      }
+    }
+
     for (const sub of listSubdirs(wsPluginsDir)) {
       workspacePluginsChecked++;
-      // Workspace plugin enablement is governed locally (plugin.json enabled flag / hook group enabled flag).
-      // Passing `activeState = true` allows schema/manifest checks to inspect root hooks.json directly
-      // (while `manifest.enabled === false` or missing root hooks.json cleanly excludes it).
-      const res = inspectPluginDirectory(sub.fullPath, sub.name, 'workspace-plugin', true);
+      const rootHooksPath = path.resolve(sub.fullPath, 'hooks.json');
+      let wsActiveState: boolean | undefined;
+      let wsReason: string | undefined;
+
+      if (options.cachedVerification?.verified) {
+        if (verifiedSources.has(rootHooksPath)) {
+          wsActiveState = true;
+        } else {
+          // Schema may be valid on disk (e.g. portable App v2.39+ format), yet CLI /hooks did
+          // not load it; record note & exclude CLI active-state claim without asserting Desktop.
+          wsActiveState = false;
+          if (fs.existsSync(rootHooksPath)) {
+            informationalNotes.push(
+              `Workspace plugin "${sub.name}" defines hooks.json on disk, but was not loaded by CLI /hooks (Desktop App behavior remains independently unverified).`
+            );
+          }
+        }
+      } else {
+        wsActiveState = undefined;
+        wsReason = `Workspace plugin "${sub.name}" defines root hooks.json, but active CLI state requires /hooks verification (never inferred from directory presence).`;
+      }
+
+      const res = inspectPluginDirectory(
+        sub.fullPath,
+        sub.name,
+        'workspace-plugin',
+        wsActiveState,
+        wsReason
+      );
       siblings.push(...res.siblings);
       if (res.disabledPluginExcluded) {
         disabledPluginsExcluded.push(res.disabledPluginExcluded);

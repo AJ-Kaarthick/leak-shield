@@ -176,6 +176,7 @@ export interface ParsedAgyHooksVerification {
   loadedCommands: Partial<Record<AntigravityHookEventName, string>>;
   staleCommandMismatch: boolean;
   siblingPostToolUseHooks: SiblingPostToolUseHook[];
+  loadedSources?: string[];
   error?: string;
   timedOut?: boolean;
   rawParseFailed?: boolean;

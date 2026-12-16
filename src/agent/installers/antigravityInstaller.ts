@@ -1086,18 +1086,25 @@ export function parseAgyHooksOutput(
   }
 
   const siblingPostToolUseHooks: SiblingPostToolUseHook[] = [];
+  const loadedSourcesSet = new Set<string>();
   for (let i = 0; i < hooksArray.length; i++) {
     const item = hooksArray[i];
-    if (!isPlainRecord(item) || item.name === LEAK_SHIELD_HOOK_KEY || typeof item.name !== 'string') {
+    if (!isPlainRecord(item) || typeof item.name !== 'string') {
       continue;
     }
     const enabled = item.enabled !== false;
+    const sourceStr = typeof item.source === 'string' ? item.source : undefined;
+    if (enabled && sourceStr) {
+      loadedSourcesSet.add(path.resolve(sourceStr));
+    }
+    if (item.name === LEAK_SHIELD_HOOK_KEY) {
+      continue;
+    }
     const actions = Array.isArray(item.actions) ? item.actions : [];
     const hasPostTool = actions.some(
       (a) => isPlainRecord(a) && a.event === 'PostToolUse'
     );
     if (enabled && hasPostTool) {
-      const sourceStr = typeof item.source === 'string' ? item.source : undefined;
       const scope = inferSourceScope(sourceStr);
       siblingPostToolUseHooks.push({
         name: item.name,
@@ -1118,6 +1125,7 @@ export function parseAgyHooksOutput(
     loadedCommands,
     staleCommandMismatch,
     siblingPostToolUseHooks,
+    loadedSources: Array.from(loadedSourcesSet),
   };
 }
 
@@ -1414,6 +1422,7 @@ export function evaluateAntigravityHealth(options?: {
     workspaceRoot: options?.workspaceRoot,
     cliPath: discoveredCliPath,
     env: options?.env,
+    cachedVerification: cached,
     pluginListOverride: options?.pluginListOverride,
     cliListError: options?.cliListError,
   });

@@ -286,7 +286,7 @@ describe('Antigravity Plugin Hook Discovery & Native/Portable Schema Safety (M3.
       assert.strictEqual(healthEmptyFolder.cliState, 'cli_hooks_loaded_verified');
     });
 
-    it('discovers workspace-installed plugins (.agents/plugins/) for native & portable 1.1.0 even when global plugin list is empty', () => {
+    it('discovers workspace-installed plugins (.agents/plugins/) for native & portable 1.1.0 only from verified /hooks or flags unverified', () => {
       const verifiedCache = installBaseConfigAndGetVerifiedCache();
 
       // Workspace portable 1.1.0 plugin under .agents/plugins/
@@ -300,8 +300,9 @@ describe('Antigravity Plugin Hook Discovery & Native/Portable Schema Safety (M3.
           version: '1.1.0',
         })
       );
+      const wsPortHooksPath = path.join(wsPortDir, 'hooks.json');
       fs.writeFileSync(
-        path.join(wsPortDir, 'hooks.json'),
+        wsPortHooksPath,
         JSON.stringify({
           $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json',
           hooks: {
@@ -310,7 +311,46 @@ describe('Antigravity Plugin Hook Discovery & Native/Portable Schema Safety (M3.
         })
       );
 
-      const health = evaluateAntigravityHealth({
+      // 1. Without /hooks verification, never assume directory existence means active: report unverified
+      const healthNoVerify = evaluateAntigravityHealth({
+        hooksPath,
+        binDir,
+        policyPath,
+        workspaceRoot: workspaceDir,
+        globalPluginsDir,
+        importManifestPath,
+        bundledBridgePath: distBridge,
+        bundledWorkerPath: distWorker,
+        pluginListOverride: [],
+      });
+      assert.strictEqual(healthNoVerify.outputRedactionOrderingUnverified, true);
+      assert.strictEqual(healthNoVerify.pluginInspection?.unverifiedPlugins.length, 1);
+
+      // 2. When /hooks confirms CLI loaded ws-portable/hooks.json -> workspace-plugin + portable-1.1 warning
+      const cacheWithWsPlugin = {
+        ...verifiedCache,
+        loadedSources: [...(verifiedCache.loadedSources || []), wsPortHooksPath],
+      };
+      const healthLoaded = evaluateAntigravityHealth({
+        hooksPath,
+        binDir,
+        policyPath,
+        workspaceRoot: workspaceDir,
+        globalPluginsDir,
+        importManifestPath,
+        bundledBridgePath: distBridge,
+        bundledWorkerPath: distWorker,
+        cachedVerification: cacheWithWsPlugin,
+        pluginListOverride: [], // Global list empty — workspace plugin still caught!
+      });
+      assert.strictEqual(healthLoaded.outputRedactionOrderingUnverified, true);
+      assert.strictEqual(healthLoaded.cliState, 'output_redaction_ordering_unverified');
+      assert.ok(healthLoaded.orderingWarning?.includes('workspace-plugin'));
+      assert.ok(healthLoaded.orderingWarning?.includes('portable-1.1/additional_context'));
+      assert.strictEqual(healthLoaded.desktopState, 'configured_independently_unverified');
+
+      // 3. When /hooks confirms CLI did NOT load ws-portable/hooks.json -> distinguishes schema on disk from CLI load
+      const healthNotLoadedByCli = evaluateAntigravityHealth({
         hooksPath,
         binDir,
         policyPath,
@@ -320,13 +360,15 @@ describe('Antigravity Plugin Hook Discovery & Native/Portable Schema Safety (M3.
         bundledBridgePath: distBridge,
         bundledWorkerPath: distWorker,
         cachedVerification: verifiedCache,
-        pluginListOverride: [], // Global list empty — workspace plugin still caught!
+        pluginListOverride: [],
       });
-      assert.strictEqual(health.outputRedactionOrderingUnverified, true);
-      assert.strictEqual(health.cliState, 'output_redaction_ordering_unverified');
-      assert.ok(health.orderingWarning?.includes('workspace-plugin'));
-      assert.ok(health.orderingWarning?.includes('portable-1.1/additional_context'));
-      assert.strictEqual(health.desktopState, 'configured_independently_unverified');
+      assert.strictEqual(healthNotLoadedByCli.cliState, 'cli_hooks_loaded_verified');
+      assert.strictEqual(healthNotLoadedByCli.desktopState, 'configured_independently_unverified');
+      assert.ok(
+        healthNotLoadedByCli.pluginInspection?.informationalNotes.some((n) =>
+          n.includes('not loaded by CLI /hooks')
+        )
+      );
     });
 
     it('emits informational note ONLY for legacy hooks/hooks.json without triggering Output Redaction Ordering Unverified', () => {
