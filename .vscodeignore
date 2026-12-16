@@ -1,6 +1,7 @@
 .vscode/**
 src/**
 test/**
+scripts/**
 tsconfig.json
 esbuild.js
 node_modules/**

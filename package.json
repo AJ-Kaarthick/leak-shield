@@ -47,6 +47,7 @@
     "build": "node esbuild.js --production",
     "typecheck": "tsc --noEmit",
     "test": "mocha --require tsx \"test/**/*.test.ts\"",
+    "benchmark:agent": "tsx scripts/benchmarkAgent.ts",
     "package": "vsce package"
   },
   "contributes": {
