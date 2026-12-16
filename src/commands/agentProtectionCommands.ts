@@ -46,8 +46,11 @@ export class AntigravityVerificationController {
   public getHealth(workspaceRoot?: string): AntigravityProtectionHealth {
     const extVersion = String(this.context.extension?.packageJSON?.version || '1.1.0');
     void extVersion;
+    const config = vscode.workspace.getConfiguration('leakShield');
+    const explicitCliPath = config.get<string>('agentProtection.cliPath', '').trim() || undefined;
     return evaluateAntigravityHealth({
       workspaceRoot,
+      explicitCliPath,
       bundledBridgePath: this.context.asAbsolutePath('dist/agentBridge.js'),
       bundledWorkerPath: this.context.asAbsolutePath('dist/regexWorker.js'),
       cachedVerification: this.cached,

@@ -20,9 +20,16 @@ import {
   AntigravityHooksConfigMap,
   AntigravityProtectionHealth,
   EventEffectiveBehavior,
+  InstalledAgyPluginRecord,
   ParsedAgyHooksVerification,
+  SiblingHookScope,
   SiblingPostToolUseHook,
 } from '../types';
+import {
+  getGlobalPluginsDir,
+  getWorkspacePluginsDir,
+  inspectInstalledPlugins,
+} from './antigravityPluginInspector';
 
 export const LEAK_SHIELD_HOOK_KEY = 'leak-shield';
 export const DEFAULT_HOOK_TIMEOUT_SECONDS = 10;
@@ -453,6 +460,7 @@ export function collectDiskSiblingPostToolUseHooks(
         source: hooksPath,
         enabled: true,
         position,
+        scope: 'global',
       });
     }
   }
@@ -472,6 +480,7 @@ export function collectDiskSiblingPostToolUseHooks(
             source: wsHooksPath,
             enabled: true,
             position: 'unknown',
+            scope: 'workspace',
           });
         }
       }
@@ -1088,11 +1097,14 @@ export function parseAgyHooksOutput(
       (a) => isPlainRecord(a) && a.event === 'PostToolUse'
     );
     if (enabled && hasPostTool) {
+      const sourceStr = typeof item.source === 'string' ? item.source : undefined;
+      const scope = inferSourceScope(sourceStr);
       siblingPostToolUseHooks.push({
         name: item.name,
-        source: typeof item.source === 'string' ? item.source : undefined,
+        source: sourceStr,
         enabled: true,
         position: leakShieldIndex === -1 ? 'unknown' : i < leakShieldIndex ? 'before' : 'after',
+        scope,
       });
     }
   }
@@ -1317,6 +1329,11 @@ export function evaluateAntigravityHealth(options?: {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   cachedVerification?: ParsedAgyHooksVerification;
+  globalPluginsDir?: string;
+  importManifestPath?: string;
+  explicitCliPath?: string;
+  pluginListOverride?: InstalledAgyPluginRecord[];
+  cliListError?: string;
 }): AntigravityProtectionHealth {
   const hooksPath = getGlobalHooksPath(options?.hooksPath);
   const binDir = getGlobalBinDir(options?.binDir);
@@ -1379,21 +1396,86 @@ export function evaluateAntigravityHealth(options?: {
     ? collectDiskSiblingPostToolUseHooks(hooksRead.config, hooksPath, options?.workspaceRoot)
     : [];
   const cached = options?.cachedVerification;
+
+  const discoveredCliPath =
+    cached?.cliPath ??
+    (options?.pluginListOverride || options?.cliListError
+      ? undefined
+      : discoverAgyCli({
+          explicitPath: options?.explicitCliPath,
+          platform: options?.platform,
+          env: options?.env,
+          probeVersion: false,
+        }).cliPath);
+
+  const pluginInspection = inspectInstalledPlugins({
+    globalPluginsDir: options?.globalPluginsDir,
+    importManifestPath: options?.importManifestPath,
+    workspaceRoot: options?.workspaceRoot,
+    cliPath: discoveredCliPath,
+    env: options?.env,
+    pluginListOverride: options?.pluginListOverride,
+    cliListError: options?.cliListError,
+  });
+
   const mergedSiblings = new Map<string, SiblingPostToolUseHook>();
+  const makeMergeKey = (s: SiblingPostToolUseHook) => {
+    const bareName = s.pluginName && s.name.startsWith(`${s.pluginName}:`)
+      ? s.name.slice(s.pluginName.length + 1)
+      : s.name;
+    return `${s.source ? path.resolve(s.source) : ''}:${bareName}`;
+  };
+
   for (const s of diskSiblings) {
-    mergedSiblings.set(`${s.name}:${s.source || ''}`, s);
+    mergedSiblings.set(makeMergeKey(s), s);
+  }
+  for (const s of pluginInspection.siblings) {
+    mergedSiblings.set(makeMergeKey(s), s);
   }
   if (cached?.verified) {
     for (const s of cached.siblingPostToolUseHooks) {
-      mergedSiblings.set(`${s.name}:${s.source || ''}`, s);
+      const resolvedScope = inferSourceScope(
+        s.source,
+        hooksPath,
+        options?.workspaceRoot,
+        options?.globalPluginsDir
+      );
+      const key = makeMergeKey(s);
+      const existing = mergedSiblings.get(key);
+      mergedSiblings.set(key, {
+        ...existing,
+        ...s,
+        scope: existing?.scope ?? (resolvedScope !== 'unknown' ? resolvedScope : s.scope),
+      });
     }
   }
   const siblingPostToolUseHooks = Array.from(mergedSiblings.values());
-  const outputRedactionOrderingUnverified = siblingPostToolUseHooks.length > 0;
+  const outputRedactionOrderingUnverified =
+    siblingPostToolUseHooks.length > 0 || pluginInspection.hasUnverifiedPluginState;
+
+  const warningSegments: string[] = [];
+  if (siblingPostToolUseHooks.length > 0) {
+    const descList = siblingPostToolUseHooks
+      .map((s) => {
+        const meta: string[] = [];
+        if (s.scope && s.scope !== 'unknown') meta.push(s.scope);
+        if (s.schemaKind === 'portable-agent-plugins-1.1') meta.push('portable-1.1/additional_context');
+        return meta.length > 0 ? `${s.name} [${meta.join(', ')}]` : s.name;
+      })
+      .join(', ');
+    warningSegments.push(
+      `enabled sibling PostToolUse hook(s) detected (${descList}). Antigravity applies the last PostToolUse overwriteResult or model-visible context update; redaction may be overridden.`
+    );
+  }
+  if (pluginInspection.hasUnverifiedPluginState) {
+    const unverifiedDesc = pluginInspection.summary.unverifiedPlugins
+      .map((u) => `${u.name} (${u.scope}: ${u.reason})`)
+      .join('; ');
+    warningSegments.push(`plugin hook state or schema could not be verified (${unverifiedDesc}).`);
+  }
+
   const orderingWarning = outputRedactionOrderingUnverified
-    ? `Output Redaction Ordering Unverified: enabled sibling PostToolUse hook(s) detected (${siblingPostToolUseHooks
-        .map((s) => s.name)
-        .join(', ')}). Antigravity applies the last PostToolUse overwriteResult; redaction may be overridden.`
+    ? `Output Redaction Ordering Unverified: ${warningSegments.join(' ')}`
     : undefined;
 
   if (orderingWarning) {
@@ -1499,7 +1581,53 @@ export function evaluateAntigravityHealth(options?: {
     verificationPending,
     perEventBehavior,
     siblingPostToolUseHooks,
+    pluginInspection: pluginInspection.summary,
     reasons,
     warnings,
   };
+}
+
+function inferSourceScope(
+  sourcePath?: string,
+  hooksPath?: string,
+  workspaceRoot?: string,
+  customGlobalPluginsDir?: string
+): SiblingHookScope {
+  if (!sourcePath) {
+    return 'unknown';
+  }
+  const resolved = path.resolve(sourcePath);
+  const globalHooks = path.resolve(hooksPath || getGlobalHooksPath());
+  if (resolved === globalHooks) {
+    return 'global';
+  }
+  const globalPluginsDir = path.resolve(getGlobalPluginsDir(customGlobalPluginsDir));
+  if (resolved.startsWith(globalPluginsDir + path.sep)) {
+    return 'global-plugin';
+  }
+  if (workspaceRoot) {
+    const wsHooks = path.resolve(getWorkspaceHooksPath(workspaceRoot));
+    if (resolved === wsHooks) {
+      return 'workspace';
+    }
+    const wsPluginsDir = path.resolve(getWorkspacePluginsDir(workspaceRoot));
+    if (resolved.startsWith(wsPluginsDir + path.sep)) {
+      return 'workspace-plugin';
+    }
+  }
+  // Heuristic fallback when `/hooks` source string is provided without workspaceRoot arg
+  const normalized = resolved.replace(/\\/g, '/');
+  if (normalized.includes('/.agents/plugins/')) {
+    return 'workspace-plugin';
+  }
+  if (normalized.includes('/.gemini/config/plugins/')) {
+    return 'global-plugin';
+  }
+  if (normalized.endsWith('/.agents/hooks.json')) {
+    return 'workspace';
+  }
+  if (normalized.endsWith('/.gemini/config/hooks.json')) {
+    return 'global';
+  }
+  return 'unknown';
 }

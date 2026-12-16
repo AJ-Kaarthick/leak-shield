@@ -403,7 +403,11 @@ describe('Antigravity Global Hooks Installer, /hooks Verifier & Ordering Safety'
       assert.strictEqual(beforeVerify.verificationPending, true);
 
       // 2. CLI timeout -> still Verification Pending (never claims Verified)
-      const slowAgy = createFakeAgyScript('setTimeout(() => {}, 10000);', tmpDir, 'slow-agy');
+      const slowAgy = createFakeAgyScript(
+        'if (process.argv.includes("--version")) { console.log("1.5.30"); process.exit(0); } setTimeout(() => {}, 10000);',
+        tmpDir,
+        'slow-agy'
+      );
       const timeoutRes = await verifyAntigravityHooksAsync({
         explicitCliPath: slowAgy,
         binDir,

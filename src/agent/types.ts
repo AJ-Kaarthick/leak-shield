@@ -115,11 +115,54 @@ export interface AgyDiscoveryResult {
   error?: string;
 }
 
+export type PluginHookScope = 'global-plugin' | 'workspace-plugin';
+
+export type SiblingHookScope =
+  | 'global'
+  | 'workspace'
+  | PluginHookScope
+  | 'unknown';
+
+export type PluginHookSchemaKind =
+  | 'native-antigravity'
+  | 'portable-agent-plugins-1.1'
+  | 'unrecognized'
+  | 'malformed';
+
+export type PluginPostToolUseCapability = 'overwriteResult' | 'additional_context' | 'unverified';
+
 export interface SiblingPostToolUseHook {
   name: string;
   source?: string;
   enabled: boolean;
   position: 'before' | 'after' | 'unknown';
+  scope?: SiblingHookScope;
+  pluginName?: string;
+  schemaKind?: PluginHookSchemaKind;
+  outputCapability?: PluginPostToolUseCapability;
+}
+
+export interface InstalledAgyPluginRecord {
+  name: string;
+  enabled?: boolean;
+  version?: string;
+  source?: string;
+  path: string;
+  hooks?: string[];
+}
+
+export interface PluginInspectionSummary {
+  globalPluginsChecked: number;
+  workspacePluginsChecked: number;
+  enabledPluginPostToolUseCount: number;
+  disabledPluginsExcluded: string[];
+  disabledHookGroupsExcluded: string[];
+  unverifiedPlugins: Array<{
+    name: string;
+    scope: 'global-plugin' | 'workspace-plugin';
+    reason: string;
+  }>;
+  informationalNotes: string[];
 }
 
 export interface ParsedAgyHooksVerification {
@@ -163,6 +206,7 @@ export interface AntigravityProtectionHealth {
   verificationPending: boolean;
   perEventBehavior: EventEffectiveBehavior[];
   siblingPostToolUseHooks: SiblingPostToolUseHook[];
+  pluginInspection?: PluginInspectionSummary;
   reasons: string[];
   warnings: string[];
 }

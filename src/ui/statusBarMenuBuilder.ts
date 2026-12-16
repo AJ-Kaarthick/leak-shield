@@ -188,6 +188,13 @@ export function buildStatusBarMenuItems(options: StatusBarMenuOptions): MenuItem
         detail: perEventLine,
         action: 'leak-shield.openPolicyFile',
       });
+
+      if (agent.pluginInspection && agent.pluginInspection.informationalNotes.length > 0) {
+        items.push({
+          label: '$(info) Plugin Hook Notes',
+          detail: agent.pluginInspection.informationalNotes.join(' '),
+        });
+      }
     }
 
     if (agent.cliState === 'not_configured') {

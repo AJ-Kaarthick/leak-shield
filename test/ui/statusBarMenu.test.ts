@@ -318,5 +318,35 @@ describe('Status Bar Menu & Display', () => {
       assert.ok(policyItem?.detail?.includes('Prompts user (force_ask)'));
       assert.ok(policyItem?.detail?.includes('Redacts / withholds output (no host approval gate)'));
     });
+
+    it('surfaces legacy plugin informational notes without losing CLI Verified status', () => {
+      const items = buildStatusBarMenuItems({
+        findingsCount: 0,
+        isGitRepo: false,
+        gitProtectionWorkspaceEnabled: false,
+        gitProtectionGlobalAutoEnable: false,
+        agentProtection: makeAgentHealth({
+          cliState: 'cli_hooks_loaded_verified',
+          desktopState: 'configured_independently_unverified',
+          cliStatusLabel: 'CLI Hooks: Loaded / Verified',
+          desktopStatusLabel: 'Desktop Hooks: Configured / Independently Unverified',
+          pluginInspection: {
+            globalPluginsChecked: 1,
+            workspacePluginsChecked: 0,
+            enabledPluginPostToolUseCount: 0,
+            disabledPluginsExcluded: [],
+            disabledHookGroupsExcluded: [],
+            unverifiedPlugins: [],
+            informationalNotes: [
+              'Plugin "legacy-plug" (global-plugin) has legacy hooks/hooks.json without root hooks.json; ignored by Antigravity.',
+            ],
+          },
+        }),
+      });
+
+      assert.ok(items.some((i) => i.label.includes('CLI Hooks: Loaded / Verified')));
+      const noteItem = items.find((i) => i.label.includes('Plugin Hook Notes'));
+      assert.ok(noteItem?.detail?.includes('legacy hooks/hooks.json'));
+    });
   });
 });
