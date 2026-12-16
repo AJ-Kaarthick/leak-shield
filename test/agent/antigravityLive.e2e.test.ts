@@ -798,7 +798,7 @@ globalSuiteFn(
       recovery = new GlobalTestRecoveryManager({
         hooksPath: getGlobalHooksPath(),
         extraTrackedFiles: [getHooksBackupPath(getGlobalHooksPath())],
-        canaryPluginNames: [canaryNativePlug, canaryPortablePlug],
+        canaryPluginNames: [canaryNativePlug],
         uninstallPluginCallback: (name) => {
           spawnSync(agyPath, ['plugin', 'uninstall', name], { encoding: 'utf8', timeout: 10000 });
         },
@@ -870,6 +870,12 @@ globalSuiteFn(
       const natInstall = spawnSync(agyPath, ['plugin', 'install', natSrc], { encoding: 'utf8' });
       assert.strictEqual(natInstall.status, 0, natInstall.stderr);
       recovery.recordExpectedPostMutationState(recovery.importManifestPath);
+      const postInstallAudit = recovery.auditWatchedDirectories();
+      assert.strictEqual(
+        postInstallAudit.ok,
+        true,
+        `Unexpected global plugin-manager changes after install: ${postInstallAudit.issues.join('; ')}`
+      );
 
       // 9c. Register workspace hook + workspace Portable Agent Plugins 1.1.0 fixture and validate schema vs CLI load
       fs.mkdirSync(path.dirname(wsHooksPath), { recursive: true });
@@ -953,6 +959,12 @@ globalSuiteFn(
       const disRes = spawnSync(agyPath, ['plugin', 'disable', canaryNativePlug], { encoding: 'utf8' });
       assert.strictEqual(disRes.status, 0, disRes.stderr);
       recovery.recordExpectedPostMutationState(recovery.importManifestPath);
+      const postDisableAudit = recovery.auditWatchedDirectories();
+      assert.strictEqual(
+        postDisableAudit.ok,
+        true,
+        `Unexpected global plugin-manager changes after disable: ${postDisableAudit.issues.join('; ')}`
+      );
 
       const postDisableHooks = await verifyAntigravityHooksAsync({
         explicitCliPath: agyPath,
