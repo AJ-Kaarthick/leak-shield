@@ -163,6 +163,7 @@ function readBoundedStdin(maxBytes: number): Promise<{ raw: string; truncated: b
       const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
       if (totalBytes + buf.length > maxBytes) {
         settled = true;
+        chunks.length = 0;
         process.stdin.destroy();
         resolve({ raw: '', truncated: true });
         return;

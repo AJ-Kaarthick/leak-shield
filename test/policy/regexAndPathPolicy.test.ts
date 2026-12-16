@@ -9,7 +9,12 @@ import {
   runCustomPatternsIsolated,
 } from '../../src/policy/customRegexWorker';
 import { createDefaultPolicy } from '../../src/policy/defaultPolicy';
-import { PathPolicy } from '../../src/policy/pathPolicy';
+import {
+  isInsideRoot,
+  normalizePathForPlatform,
+  PathPolicy,
+  resolveLexicalAndRealPath,
+} from '../../src/policy/pathPolicy';
 import { PolicyEngine } from '../../src/policy/policyEngine';
 import { validateCustomPatterns, validateCustomRegexPattern } from '../../src/policy/regexValidator';
 import { Worker } from 'worker_threads';
@@ -76,16 +81,27 @@ describe('Regex Safety, PathPolicy & Coverage Guarantees', () => {
       assert.strictEqual(validRes.findings.length, 1);
 
       // Quantified lookahead / super-linear backtracking input that passes basic nested check:
-      // Ensure worker terminates cleanly if execution exceeds customRegexTimeoutMs
+      // Ensure worker terminates cleanly across repeated timeouts and recovers for subsequent scans
       const slowPattern = '(?=a+a+a+b)a+';
       const slowInput = 'a'.repeat(50000);
-      const timeoutRes = await runCustomPatternsIsolated(
-        slowInput,
-        [{ id: 'slow', name: 'Slow Pattern', regex: slowPattern }],
-        15
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const timeoutRes = await runCustomPatternsIsolated(
+          slowInput,
+          [{ id: `slow-${attempt}`, name: 'Slow Pattern', regex: slowPattern }],
+          15
+        );
+        // Worker must terminate/settle cleanly and never hang across repeated invocations
+        assert.ok(typeof timeoutRes.timedOut === 'boolean');
+      }
+
+      // Subsequent valid custom-pattern scan must still succeed cleanly after repeated timeouts
+      const recoveryRes = await runCustomPatternsIsolated(
+        'const recovered = "tok_9999888877776666";',
+        [{ id: 'recover', name: 'Recover Token', regex: 'tok_[0-9]{16}' }],
+        200
       );
-      // Even if pattern executes or times out depending on V8 speed, worker must finish cleanly & never hang
-      assert.ok(typeof timeoutRes.timedOut === 'boolean');
+      assert.strictEqual(recoveryRes.timedOut, false);
+      assert.strictEqual(recoveryRes.findings.length, 1);
     });
 
     it('never spawns a worker when customPatterns is empty', async () => {
@@ -233,6 +249,142 @@ describe('Regex Safety, PathPolicy & Coverage Guarantees', () => {
       assert.strictEqual(decision.status, 'finding');
       assert.strictEqual(decision.action, 'deny');
       assert.strictEqual(decision.findings.length, 1);
+    });
+
+    it('resolves symlinks BEFORE collapsing .. (`workspace/escape/../secret.txt`) including nonexistent targets', () => {
+      const policy = new PathPolicy(createDefaultPolicy().pathPolicy);
+      const outsideNested = path.join(outsideDir, 'nested');
+      fs.mkdirSync(outsideNested, { recursive: true });
+      const escapeDir = path.join(workspaceDir, 'escape');
+      fs.symlinkSync(outsideNested, escapeDir);
+
+      // secret.txt does NOT exist on disk, yet escape/../secret.txt must resolve outside workspace!
+      const resolved = resolveLexicalAndRealPath('escape/../secret.txt', workspaceDir);
+      assert.strictEqual(resolved.brokenSymlink, false);
+      assert.strictEqual(resolved.lexicalPath, path.join(workspaceDir, 'secret.txt'));
+      assert.strictEqual(resolved.realPath, path.join(fs.realpathSync(outsideDir), 'secret.txt'));
+
+      const evalRes = policy.evaluateReadPath('escape/../secret.txt', {
+        cwd: workspaceDir,
+        workspaceRoots: [workspaceDir],
+      });
+      assert.strictEqual(evalRes.allowedByPathPolicy, false);
+      assert.strictEqual(evalRes.symlinkEscape, true);
+
+      // Nonexistent nested descendant inside an escaped symlinked dir
+      const nestedEval = policy.evaluateReadPath(
+        path.join(workspaceDir, 'escape', 'missing-subdir', 'deep-new.txt'),
+        { cwd: workspaceDir, workspaceRoots: [workspaceDir] }
+      );
+      assert.strictEqual(nestedEval.allowedByPathPolicy, false);
+      assert.strictEqual(nestedEval.symlinkEscape, true);
+      assert.strictEqual(
+        nestedEval.realPath,
+        path.join(fs.realpathSync(outsideNested), 'missing-subdir', 'deep-new.txt')
+      );
+    });
+
+    it('resolves .. across multiple symlink hops while permitting internal workspace symlinks', () => {
+      const policy = new PathPolicy(createDefaultPolicy().pathPolicy);
+
+      // Multi-hop escape: workspace/hop1 -> workspace/mid, mid/sub/hop2 -> outsideDir/deep
+      const midSub = path.join(workspaceDir, 'mid', 'sub');
+      const outsideDeep = path.join(outsideDir, 'deep', 'leaf');
+      fs.mkdirSync(midSub, { recursive: true });
+      fs.mkdirSync(outsideDeep, { recursive: true });
+      fs.symlinkSync(path.join(workspaceDir, 'mid'), path.join(workspaceDir, 'hop1'));
+      fs.symlinkSync(outsideDeep, path.join(midSub, 'hop2'));
+
+      const multiHopEscape = policy.evaluateReadPath(
+        'hop1/sub/hop2/../../escaped.txt',
+        { cwd: workspaceDir, workspaceRoots: [workspaceDir] }
+      );
+      assert.strictEqual(multiHopEscape.allowedByPathPolicy, false);
+      assert.strictEqual(multiHopEscape.symlinkEscape, true);
+      assert.strictEqual(multiHopEscape.realPath, path.join(fs.realpathSync(outsideDir), 'escaped.txt'));
+
+      // Internal workspace symlink + .. + nonexistent sibling must still be allowed cleanly
+      const internalSrc = path.join(workspaceDir, 'src');
+      fs.mkdirSync(internalSrc, { recursive: true });
+      fs.symlinkSync(internalSrc, path.join(workspaceDir, 'src-link'));
+      const internalRes = policy.evaluateReadPath('src-link/../docs/readme.md', {
+        cwd: workspaceDir,
+        workspaceRoots: [workspaceDir],
+      });
+      assert.strictEqual(internalRes.allowedByPathPolicy, true);
+      assert.strictEqual(internalRes.symlinkEscape, false);
+      assert.strictEqual(internalRes.brokenSymlink, false);
+      assert.strictEqual(
+        internalRes.realPath,
+        path.join(fs.realpathSync(workspaceDir), 'docs', 'readme.md')
+      );
+    });
+
+    it('denies broken intermediate symlinks and unresolvable existing paths without falling back to lexical containment', () => {
+      const policy = new PathPolicy(createDefaultPolicy().pathPolicy);
+      const brokenDir = path.join(workspaceDir, 'broken-dir');
+      fs.symlinkSync(path.join(outsideDir, 'does-not-exist-anywhere'), brokenDir);
+
+      // Broken intermediate symlink with nonexistent child
+      const brokenChild = policy.evaluateReadPath('broken-dir/nonexistent.txt', {
+        cwd: workspaceDir,
+        workspaceRoots: [workspaceDir],
+      });
+      assert.strictEqual(brokenChild.allowedByPathPolicy, false);
+      assert.strictEqual(brokenChild.brokenSymlink, true);
+      assert.strictEqual(brokenChild.symlinkEscape, true);
+      assert.strictEqual(brokenChild.realPath, undefined);
+
+      // Broken intermediate symlink combined with .. attempting to stay lexically inside workspace
+      const brokenTraversal = policy.evaluateReadPath('broken-dir/../safe.txt', {
+        cwd: workspaceDir,
+        workspaceRoots: [workspaceDir],
+      });
+      assert.strictEqual(brokenTraversal.allowedByPathPolicy, false);
+      assert.strictEqual(brokenTraversal.brokenSymlink, true);
+      assert.strictEqual(brokenTraversal.symlinkEscape, true);
+
+      // Existing path whose realpath cannot be resolved (simulated EACCES/EIO via fsOps)
+      const mockedPolicy = new PathPolicy(createDefaultPolicy().pathPolicy, {
+        lstatSync: () => ({ isSymbolicLink: () => false }) as fs.Stats,
+        realpathSync: (p: string) => {
+          if (p.endsWith('unresolvable')) {
+            throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+          }
+          return p;
+        },
+      });
+      const unresolvableRes = mockedPolicy.evaluateReadPath(
+        path.join(workspaceDir, 'unresolvable', 'safe.txt'),
+        { cwd: workspaceDir, workspaceRoots: [workspaceDir] }
+      );
+      assert.strictEqual(unresolvableRes.allowedByPathPolicy, false);
+      assert.strictEqual(unresolvableRes.brokenSymlink, true);
+      assert.strictEqual(unresolvableRes.symlinkEscape, true);
+      assert.strictEqual(unresolvableRes.realPath, undefined);
+    });
+
+    it('handles POSIX and Windows path normalization & containment rules accurately', () => {
+      assert.strictEqual(
+        isInsideRoot('c:\\Workspace\\Sub\\File.ts', 'C:\\workspace', 'win32'),
+        true
+      );
+      assert.strictEqual(
+        isInsideRoot('\\\\?\\C:\\Workspace\\Src\\App.ts', 'C:\\workspace', 'win32'),
+        true
+      );
+      assert.strictEqual(
+        isInsideRoot('D:\\Other\\Secret.txt', 'C:\\workspace', 'win32'),
+        false
+      );
+      assert.strictEqual(
+        normalizePathForPlatform('C:\\Users\\Alice\\..\\Bob\\.env', 'win32'),
+        'c:\\users\\bob\\.env'
+      );
+      assert.strictEqual(
+        normalizePathForPlatform('/Workspace/src/../.env', 'linux'),
+        '/Workspace/.env'
+      );
     });
   });
 

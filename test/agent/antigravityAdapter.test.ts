@@ -8,6 +8,7 @@ import { buildHealthReport, parseUntrustedHookJson } from '../../src/agent/bridg
 import { createDefaultPolicy } from '../../src/policy/defaultPolicy';
 import { PolicyStore } from '../../src/policy/policyStore';
 import { PolicyLoadResult } from '../../src/policy/types';
+import { createDefaultDetectors } from '../../src/scanner/detectors';
 
 describe('Antigravity Agent Bridge Adapter & Standalone CLI (Unit + Fixture + Stdio)', () => {
   let tmpDir: string;
@@ -808,6 +809,305 @@ describe('Antigravity Agent Bridge Adapter & Standalone CLI (Unit + Fixture + St
       );
       assert.ok(!postToolHuge.stdout.includes(hugeSecret));
       assert.ok(!postToolHuge.stderr.includes(hugeSecret));
+    });
+
+    it('handles exact 4 MB - 1, 4 MB, and 4 MB + 1 stdin boundaries and split multi-byte UTF-8 chunks', async function () {
+      this.timeout(20000);
+      const distBridge = path.resolve(__dirname, '../../dist/agentBridge.js');
+      const distWorker = path.resolve(__dirname, '../../dist/regexWorker.js');
+      const isolatedBin = path.join(tmpDir, 'boundary-bin');
+      fs.mkdirSync(isolatedBin, { recursive: true });
+      const bridgeCopy = path.join(isolatedBin, 'agentBridge.js');
+      fs.copyFileSync(distBridge, bridgeCopy);
+      fs.copyFileSync(distWorker, path.join(isolatedBin, 'regexWorker.js'));
+
+      const store = new PolicyStore(policyPath);
+      store.writePolicyAtomic(createDefaultPolicy());
+
+      const MAX_STDIN = 4 * 1024 * 1024;
+      const runStreamed = (buf: Buffer, splitAtByte: number, event: string) =>
+        new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+          const child = spawn(process.execPath, [
+            bridgeCopy,
+            '--adapter',
+            'antigravity',
+            '--event',
+            event,
+            '--policy',
+            policyPath,
+          ]);
+          let stdout = '';
+          let stderr = '';
+          child.stdin.on('error', () => {
+            // Child intentionally destroys stdin when > 4 MB
+          });
+          child.stdout.on('data', (d: Buffer) => {
+            stdout += d.toString('utf8');
+          });
+          child.stderr.on('data', (d: Buffer) => {
+            stderr += d.toString('utf8');
+          });
+          child.on('error', reject);
+          child.on('close', (code) => resolve({ code, stdout, stderr }));
+
+          // Write small prefix first so the 4-byte emoji is split across chunks
+          child.stdin.write(buf.subarray(0, splitAtByte));
+          const chunkSize = 65536;
+          for (let off = splitAtByte; off < buf.length; off += chunkSize) {
+            if (child.stdin.destroyed) {
+              break;
+            }
+            child.stdin.write(buf.subarray(off, Math.min(off + chunkSize, buf.length)));
+          }
+          if (!child.stdin.destroyed) {
+            child.stdin.end();
+          }
+        });
+
+      const makeExactPayload = (exactBytes: number, secret = ''): { buf: Buffer; splitOffset: number } => {
+        const prefix = '{"lastUserInput":"🔐 clean","extra":"';
+        const suffix = secret ? `_${secret}"}` : '"}';
+        const prefixBytes = Buffer.byteLength(prefix, 'utf8');
+        const suffixBytes = Buffer.byteLength(suffix, 'utf8');
+        const padLen = exactBytes - prefixBytes - suffixBytes;
+        assert.ok(padLen >= 0);
+        const fullStr = `${prefix}${'A'.repeat(padLen)}${suffix}`;
+        const buf = Buffer.from(fullStr, 'utf8');
+        assert.strictEqual(buf.length, exactBytes);
+        // Split right inside the 4-byte 🔐 character (at '{"lastUserInput":"' + 2 bytes)
+        const splitOffset = Buffer.byteLength('{"lastUserInput":"', 'utf8') + 2;
+        return { buf, splitOffset };
+      };
+
+      // 4 MB - 1 and exact 4 MB must parse cleanly (UTF-8 emoji intact) and NOT trigger stdin limit
+      for (const size of [MAX_STDIN - 1, MAX_STDIN]) {
+        const { buf, splitOffset } = makeExactPayload(size);
+        const res = await runStreamed(buf, splitOffset, 'PreInvocation');
+        assert.strictEqual(res.code, 0, res.stderr);
+        assert.strictEqual(res.stdout.trim().split('\n').length, 1);
+        assert.deepStrictEqual(JSON.parse(res.stdout), {});
+        assert.ok(!res.stderr.includes('invalid stdin JSON'));
+      }
+
+      // 4 MB + 1 must immediately trigger conservative oversizedPayloadOutput without raw secret leak
+      const gh = buildGhToken();
+      const over = makeExactPayload(MAX_STDIN + 1, gh);
+      const resOver = await runStreamed(over.buf, over.splitOffset, 'PreToolUse');
+      assert.strictEqual(resOver.code, 0);
+      assert.strictEqual(resOver.stdout.trim().split('\n').length, 1);
+      const parsedOver = JSON.parse(resOver.stdout);
+      assert.strictEqual(parsedOver.decision, 'deny');
+      assert.ok(parsedOver.reason.includes('safety limit'));
+      assert.ok(!resOver.stdout.includes(gh));
+      assert.ok(!resOver.stderr.includes(gh));
+    });
+
+    it('handles missing regexWorker.js and corrupted policy.json deterministically without crashes', () => {
+      const distBridge = path.resolve(__dirname, '../../dist/agentBridge.js');
+      const noWorkerDir = path.join(tmpDir, 'no-worker-bin');
+      fs.mkdirSync(noWorkerDir, { recursive: true });
+      const bridgeOnly = path.join(noWorkerDir, 'agentBridge.js');
+      fs.copyFileSync(distBridge, bridgeOnly);
+
+      const store = new PolicyStore(policyPath);
+      const pol = createDefaultPolicy();
+      pol.scanner.customPatterns = [
+        { id: 'corp', name: 'Corp', regex: 'corp_live_[0-9]{12}', confidence: 'high' },
+      ];
+      store.writePolicyAtomic(pol);
+
+      // 1. Missing worker -> --health fails cleanly (exit 1, workerFound: false)
+      const healthMissing = spawnSync(process.execPath, [bridgeOnly, '--health', '--policy', policyPath], {
+        encoding: 'utf8',
+      });
+      assert.strictEqual(healthMissing.status, 1);
+      const healthJson = JSON.parse(healthMissing.stdout);
+      assert.strictEqual(healthJson.ok, false);
+      assert.strictEqual(healthJson.workerFound, false);
+
+      // 2. Missing worker during custom-pattern PostToolUse -> emits single valid JSON + unverified warning, exit 0
+      const customSecret = ['corp', 'live', '123456789012'].join('_');
+      const postMissing = spawnSync(
+        process.execPath,
+        [bridgeOnly, '--adapter', 'antigravity', '--event', 'PostToolUse', '--policy', policyPath],
+        {
+          input: JSON.stringify({
+            cwd: workspaceDir,
+            toolCall: { name: 'read_file' },
+            result: `val=${customSecret}`,
+          }),
+          encoding: 'utf8',
+        }
+      );
+      assert.strictEqual(postMissing.status, 0);
+      assert.strictEqual(postMissing.stdout.trim().split('\n').length, 1);
+      assert.ok(postMissing.stderr.toLowerCase().includes('worker'));
+      assert.ok(!postMissing.stderr.includes(customSecret));
+
+      // 3. Corrupted policy.json -> --health fails (policyValid: false) & hook fails open safely with warning
+      fs.writeFileSync(policyPath, '{ corrupt json !!!', 'utf8');
+      const healthCorrupt = spawnSync(process.execPath, [bridgeOnly, '--health', '--policy', policyPath], {
+        encoding: 'utf8',
+      });
+      assert.strictEqual(healthCorrupt.status, 1);
+      assert.strictEqual(JSON.parse(healthCorrupt.stdout).policyValid, false);
+
+      const corruptPreTool = spawnSync(
+        process.execPath,
+        [bridgeOnly, '--adapter', 'antigravity', '--event', 'PreToolUse', '--policy', policyPath],
+        {
+          input: JSON.stringify({ cwd: workspaceDir, toolCall: { name: 'read_file', args: { Path: 'a.ts' } } }),
+          encoding: 'utf8',
+        }
+      );
+      assert.strictEqual(corruptPreTool.status, 0);
+      assert.deepStrictEqual(JSON.parse(corruptPreTool.stdout), { decision: 'allow' });
+      assert.ok(corruptPreTool.stderr.toLowerCase().includes('unverified'));
+    });
+
+    it('executes 30 bounded-parallel Agent Bridge processes (pool size 5) with zero leaks or secret disclosure', async function () {
+      this.timeout(30000);
+      const distBridge = path.resolve(__dirname, '../../dist/agentBridge.js');
+      const distWorker = path.resolve(__dirname, '../../dist/regexWorker.js');
+      const poolBin = path.join(tmpDir, 'pool-bin');
+      fs.mkdirSync(poolBin, { recursive: true });
+      const bridgeCopy = path.join(poolBin, 'agentBridge.js');
+      fs.copyFileSync(distBridge, bridgeCopy);
+      fs.copyFileSync(distWorker, path.join(poolBin, 'regexWorker.js'));
+
+      const store = new PolicyStore(policyPath);
+      const pol = createDefaultPolicy();
+      pol.scanner.customPatterns = [
+        { id: 'poolcust', name: 'Pool Custom', regex: 'pool_tok_[a-z0-9]{16}', confidence: 'high' },
+      ];
+      store.writePolicyAtomic(pol);
+
+      const aws = buildAwsKey('POOL');
+      const cust = ['pool', 'tok', 'abcd1234efgh5678'].join('_');
+      const activePids = new Set<number>();
+
+      const runOne = (idx: number) =>
+        new Promise<void>((resolve, reject) => {
+          const mode = idx % 3;
+          const event = mode === 0 ? 'PreInvocation' : mode === 1 ? 'PreToolUse' : 'PostToolUse';
+          const payload =
+            mode === 0
+              ? { lastUserInput: `parallel prompt ${idx} key=${aws}` }
+              : mode === 1
+                ? { cwd: workspaceDir, toolCall: { name: 'write_file', args: { Path: 'a.ts', Content: `const k="${aws}";` } } }
+                : { cwd: workspaceDir, toolCall: { name: 'run_command' }, result: `OUT=${cust}` };
+
+          const child = spawn(process.execPath, [
+            bridgeCopy,
+            '--adapter',
+            'antigravity',
+            '--event',
+            event,
+            '--policy',
+            policyPath,
+          ]);
+          if (child.pid) {
+            activePids.add(child.pid);
+          }
+          let stdout = '';
+          let stderr = '';
+          child.stdout.on('data', (d: Buffer) => {
+            stdout += d.toString('utf8');
+          });
+          child.stderr.on('data', (d: Buffer) => {
+            stderr += d.toString('utf8');
+          });
+          child.on('error', (err) => {
+            if (child.pid) activePids.delete(child.pid);
+            reject(err);
+          });
+          child.on('close', (code) => {
+            if (child.pid) activePids.delete(child.pid);
+            try {
+              assert.strictEqual(code, 0, stderr);
+              assert.strictEqual(stdout.trim().split('\n').length, 1);
+              assert.ok(!stdout.includes(aws));
+              assert.ok(!stdout.includes(cust));
+              assert.ok(!stderr.includes(aws));
+              assert.ok(!stderr.includes(cust));
+              const parsed = JSON.parse(stdout);
+              if (mode === 0) {
+                assert.strictEqual(parsed.terminationBehavior, 'terminate');
+              } else if (mode === 1) {
+                assert.strictEqual(parsed.decision, 'deny');
+              } else {
+                assert.ok(parsed.overwriteResult.includes('[REDACTED by Leak Shield: Pool Custom'));
+              }
+              resolve();
+            } catch (err) {
+              reject(err);
+            }
+          });
+          child.stdin.end(JSON.stringify(payload));
+        });
+
+      const total = 30;
+      const concurrency = 5;
+      let nextIdx = 0;
+      const worker = async () => {
+        while (nextIdx < total) {
+          const current = nextIdx++;
+          await runOne(current);
+        }
+      };
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      assert.strictEqual(activePids.size, 0, 'Expected zero active/orphan bridge child processes');
+    });
+  });
+
+  describe('Adversarial Multi-Size Scaling Across All 7 Built-in Detectors', () => {
+    it('maintains bounded near-linear runtime at 64 KB, 256 KB, and 512 KB without ReDoS blowup', function () {
+      this.timeout(15000);
+      const detectors = createDefaultDetectors(3.2, [], []);
+      assert.strictEqual(detectors.length, 7);
+
+      const nearMissUnitById: Record<string, string> = {
+        aws: 'AKIA_MISS A3T0_SHORT env="AKIA12345" prefix="ASIA12" line=1\n',
+        github: 'ghp_short github_pat_incomplete gho_12345 ghu_abc ghs_xyz\n',
+        'private-key': '-----BEGIN RSA PRIVATE KEY----- incomplete_header_no_end\n',
+        'well-known-tokens': 'sk_test_short xoxb-short AIzaShort hf_short npm_short\n',
+        jwt: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.short\n',
+        'database-url': 'postgres://user@localhost:5432/db mongodb://user:placeholder@host/db\n',
+        'generic-secret': 'const key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + "bbbbbbbb";\n',
+      };
+
+      const sizes = [64 * 1024, 256 * 1024, 512 * 1024];
+
+      for (const detector of detectors) {
+        const unit = nearMissUnitById[detector.id] || 'placeholder_non_secret_line=1\n';
+        const timingsMs: number[] = [];
+
+        for (const targetSize of sizes) {
+          const repeatCount = Math.ceil(targetSize / unit.length);
+          const payload = unit.repeat(repeatCount).slice(0, targetSize);
+          const start = performance.now();
+          const findings = detector.detect(payload, `adversarial-${detector.id}.ts`);
+          const elapsed = performance.now() - start;
+          timingsMs.push(elapsed);
+          assert.strictEqual(
+            findings.length,
+            0,
+            `Expected 0 false positives on near-miss adversarial input for ${detector.id}`
+          );
+          assert.ok(
+            elapsed < 2000,
+            `Detector "${detector.id}" took too long (${elapsed.toFixed(1)}ms) at ${targetSize} bytes`
+          );
+        }
+
+        // Check scaling sanity between 64 KB and 512 KB (8x size increase must not explode quadratically ~64x)
+        const t64 = Math.max(timingsMs[0], 1);
+        const t512 = timingsMs[2];
+        assert.ok(
+          t512 <= Math.max(t64 * 25, t64 + 150),
+          `Abnormal scaling for detector "${detector.id}": 64KB=${timingsMs[0].toFixed(1)}ms, 512KB=${t512.toFixed(1)}ms`
+        );
+      }
     });
   });
 });

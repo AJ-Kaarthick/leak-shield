@@ -240,7 +240,12 @@ export function quoteCommandPath(filePath: string, platform: NodeJS.Platform = p
     if (filePath.includes('"')) {
       throw new Error('Unsafe double-quote character in Windows executable path.');
     }
-    if (/[\s&|<>^()%!]/.test(filePath)) {
+    if (/[%!]/.test(filePath)) {
+      throw new Error(
+        'Unsafe environment or delayed variable expansion character (% or !) in Windows executable path.'
+      );
+    }
+    if (/[\s&|<>^()]/.test(filePath)) {
       return `"${filePath}"`;
     }
     return filePath;
@@ -542,12 +547,32 @@ export function previewAntigravityInstall(options?: InstallerPathOptions): Antig
     };
   }
 
-  const proposedEntry = buildLeakShieldHookConfig(
-    nodeRes.nodePath,
-    stagedBridgePath,
-    platform,
-    options?.policyPath
-  );
+  let proposedEntry: AntigravityHookGroupEntry;
+  try {
+    proposedEntry = buildLeakShieldHookConfig(
+      nodeRes.nodePath,
+      stagedBridgePath,
+      platform,
+      options?.policyPath
+    );
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      valid: false,
+      hooksPath,
+      backupPath,
+      willCreateBackup: false,
+      binDir,
+      stagedBridgePath,
+      stagedWorkerPath,
+      expectedHash: existingRead.fileHash,
+      action: 'blocked',
+      preservedSiblingKeys: Object.keys(existingRead.config).filter((k) => k !== LEAK_SHIELD_HOOK_KEY),
+      diffSummary: `Refused unsafe hook command path.\n${msg}`,
+      warnings,
+      error: `Refused unsafe hook command path: ${msg}`,
+    };
+  }
   const existingEntry = existingRead.config[LEAK_SHIELD_HOOK_KEY];
   const preservedSiblingKeys = Object.keys(existingRead.config).filter(
     (k) => k !== LEAK_SHIELD_HOOK_KEY

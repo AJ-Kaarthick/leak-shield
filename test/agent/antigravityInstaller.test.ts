@@ -98,6 +98,44 @@ describe('Antigravity Global Hooks Installer, /hooks Verifier & Ordering Safety'
 
       assert.throws(() => quoteCommandPath('/tmp/bad\npath', 'linux'));
       assert.throws(() => quoteCommandPath('C:\\bad"path', 'win32'));
+
+      // Windows cmd.exe variable / delayed expansion rejection (%VAR% and !VAR!)
+      assert.throws(() => quoteCommandPath('C:\\Users\\%USERNAME%\\node.exe', 'win32'), /%/);
+      assert.throws(() => quoteCommandPath('C:\\Users\\Alice\\!SECRET!\\agentBridge.js', 'win32'), /!/);
+      assert.throws(
+        () =>
+          buildAntigravityHookCommand(
+            'C:\\Program Files\\%NODE_DIR%\\node.exe',
+            'C:\\runner\\agentBridge.js',
+            'PreToolUse',
+            'win32'
+          ),
+        /%/
+      );
+      assert.throws(
+        () =>
+          buildAntigravityHookCommand(
+            'C:\\Program Files\\nodejs\\node.exe',
+            'C:\\Users\\Alice\\!DELAYED!\\agentBridge.js',
+            'PreToolUse',
+            'win32'
+          ),
+        /!/
+      );
+
+      const previewUnsafeWin = previewAntigravityInstall({
+        hooksPath,
+        binDir,
+        policyPath: 'C:\\Users\\%USER%\\policy.json',
+        bundledBridgePath: distBridge,
+        bundledWorkerPath: distWorker,
+        platform: 'win32',
+        nodeOverridePath: process.execPath,
+        strictNodeOverride: true,
+      });
+      assert.strictEqual(previewUnsafeWin.valid, false);
+      assert.strictEqual(previewUnsafeWin.action, 'blocked');
+      assert.ok((previewUnsafeWin.error || '').includes('%'));
     });
 
     it('rejects Node.js < 20 for Agent Bridge installation', () => {
@@ -366,6 +404,35 @@ describe('Antigravity Global Hooks Installer, /hooks Verifier & Ordering Safety'
       });
       assert.strictEqual(resLocal.found, true);
       assert.strictEqual(resLocal.cliPath, localBinCli);
+
+      // Unit fixture coverage only for macOS and Windows discovery paths (never claimed as live macOS/Windows runs)
+      const macHome = path.join(tmpDir, 'mac-home');
+      const macLocalCli = createFakeAgyScript(
+        'console.log("1.5.31");',
+        path.join(macHome, '.local', 'bin'),
+        'agy'
+      );
+      const macDiscovery = discoverAgyCli({
+        homeDir: macHome,
+        env: { PATH: '/nonexistent' },
+        platform: 'darwin',
+      });
+      assert.strictEqual(macDiscovery.found, true);
+      assert.strictEqual(macDiscovery.cliPath, macLocalCli);
+
+      const winHome = path.join(tmpDir, 'win-home');
+      const winLocalBin = path.join(winHome, '.local', 'bin');
+      fs.mkdirSync(winLocalBin, { recursive: true });
+      const winExePath = path.join(winLocalBin, 'agy.exe');
+      fs.writeFileSync(winExePath, 'stub-win-binary', 'utf8');
+      const winDiscovery = discoverAgyCli({
+        homeDir: winHome,
+        env: { PATH: '', USERPROFILE: winHome, LOCALAPPDATA: path.join(winHome, 'AppData', 'Local') },
+        platform: 'win32',
+        probeVersion: false,
+      });
+      assert.strictEqual(winDiscovery.found, true);
+      assert.strictEqual(winDiscovery.cliPath, winExePath);
 
       const resMissing = discoverAgyCli({
         homeDir: path.join(tmpDir, 'empty-home'),

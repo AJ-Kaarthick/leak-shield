@@ -8,20 +8,33 @@ export class PrivateKeyDetector implements Detector {
   readonly description = 'Detects embedded private cryptographic keys (RSA, DSA, EC, OpenSSH, PGP).';
   readonly category = 'Cryptography';
 
-  // Multi-line and single-line escaped private key blocks
-  private readonly privateKeyRegex = /-----BEGIN (?:[A-Z0-9_-]+ )?PRIVATE KEY(?: BLOCK)?-----[\s\S]+?-----END (?:[A-Z0-9_-]+ )?PRIVATE KEY(?: BLOCK)?-----/g;
+  // Linear two-pass delimiters for multi-line and single-line escaped private key blocks (avoids O(n^2) [\s\S]+? backtracking)
+  private readonly beginKeyRegex = /-----BEGIN (?:[A-Z0-9_-]+ )?PRIVATE KEY(?: BLOCK)?-----/g;
+  private readonly endKeyRegex = /-----END (?:[A-Z0-9_-]+ )?PRIVATE KEY(?: BLOCK)?-----/g;
 
   detect(text: string): SecretFinding[] {
     const findings: SecretFinding[] = [];
     const lineIndex = new LineIndex(text);
 
-    this.privateKeyRegex.lastIndex = 0;
-    let match: RegExpExecArray | null;
+    this.beginKeyRegex.lastIndex = 0;
+    this.endKeyRegex.lastIndex = 0;
+    let beginMatch: RegExpExecArray | null;
 
-    while ((match = this.privateKeyRegex.exec(text)) !== null) {
-      const fullMatch = match[0];
-      const startIdx = match.index;
-      const endIdx = startIdx + fullMatch.length;
+    while ((beginMatch = this.beginKeyRegex.exec(text)) !== null) {
+      const startIdx = beginMatch.index;
+      const bodyStartIdx = startIdx + beginMatch[0].length;
+
+      if (this.endKeyRegex.lastIndex <= bodyStartIdx) {
+        this.endKeyRegex.lastIndex = bodyStartIdx + 1;
+      }
+      const endMatch = this.endKeyRegex.exec(text);
+      if (!endMatch) {
+        break;
+      }
+
+      const endIdx = endMatch.index + endMatch[0].length;
+      const fullMatch = text.slice(startIdx, endIdx);
+      this.beginKeyRegex.lastIndex = endIdx;
       const range = lineIndex.getRange(startIdx, endIdx);
 
       const lineContent = lineIndex.getLineContent(range.startLine, text);
