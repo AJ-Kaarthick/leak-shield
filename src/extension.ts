@@ -50,7 +50,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const bundledRunnerPath = context.asAbsolutePath('dist/hookRunner.js');
   if (fs.existsSync(bundledRunnerPath)) {
     const nodeRes = resolveNodeRuntime({ minMajor: 16 });
-    const extVersion = String(context.extension?.packageJSON?.version || '1.1.0');
+    const extVersion = String(context.extension?.packageJSON?.version || '1.2.0');
     stageGlobalRunner('hookRunner.js', bundledRunnerPath, {
       version: extVersion,
       nodePath: nodeRes.found ? nodeRes.nodePath : undefined,
@@ -72,7 +72,7 @@ export function activate(context: vscode.ExtensionContext): void {
     (alreadyOptedInHooks || fs.existsSync(stagedBridgePath))
   ) {
     const node20Res = resolveNodeRuntime({ minMajor: 20 });
-    const extVersion = String(context.extension?.packageJSON?.version || '1.1.0');
+    const extVersion = String(context.extension?.packageJSON?.version || '1.2.0');
     stageGlobalRunner('agentBridge.js', bundledBridgePath, {
       version: extVersion,
       nodePath: node20Res.found ? node20Res.nodePath : undefined,

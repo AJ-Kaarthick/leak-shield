@@ -12,7 +12,7 @@ import {
 import { resolveNodeRuntime } from '../runtime/nodeResolver';
 
 function buildInstallOptions(context: vscode.ExtensionContext) {
-  const version = String(context.extension?.packageJSON?.version || '1.1.0');
+  const version = String(context.extension?.packageJSON?.version || '1.2.0');
   const nodeRes = resolveNodeRuntime({ minMajor: 16 });
   return {
     version,

@@ -143,7 +143,7 @@ export function stageGlobalRunner(
 
     const manifest = readRunnerManifest(binDir);
     manifest.runners[runnerName] = {
-      version: options?.version || '1.1.0',
+      version: options?.version || '1.2.0',
       sha256: nextHash,
       updatedAt: new Date().toISOString(),
       nodePath: options?.nodePath,

@@ -1,10 +1,10 @@
 {
   "name": "leak-shield",
   "displayName": "Leak Shield",
-  "description": "Privacy-first, local secret scanner that detects credentials, API keys, and sensitive tokens in your code before they leak.",
-  "version": "1.1.0",
+  "description": "Local secret scanning for VS Code, Git pre-commit protection, and Antigravity CLI hooks—powered by one shared local policy.",
+  "version": "1.2.0",
   "publisher": "ajkaarthick",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "icon": "images/icon.png",
   "galleryBanner": {
     "color": "#0d1527",
@@ -28,13 +28,21 @@
   ],
   "keywords": [
     "secrets",
+    "secret-scanner",
     "security",
     "leak",
     "scanner",
     "credentials",
     "api-key",
     "token",
-    "privacy"
+    "privacy",
+    "git-hooks",
+    "pre-commit",
+    "antigravity",
+    "ai-agents",
+    "agent-security",
+    "local-first",
+    "offline"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [

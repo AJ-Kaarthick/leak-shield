@@ -699,7 +699,7 @@ export function installOrRepairAntigravityHooks(
   // Stage agentBridge.js and companion static regexWorker.js cleanly
   const stageRes = stageGlobalRunner('agentBridge.js', bundledBridgePath, {
     binDir,
-    version: options?.version || '1.1.0',
+    version: options?.version || '1.2.0',
     nodePath: nodeRes.nodePath,
     nodeVersion: nodeRes.version,
     workerSourcePath: bundledWorkerPath,
