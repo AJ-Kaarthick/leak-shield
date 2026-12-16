@@ -285,8 +285,9 @@ const p2 = "changeme";
 ## Installation & Development
 
 ### Installation
-- **VS Code Marketplace**: Search **Leak Shield** in Extensions (`Ctrl+Shift+X` / `Cmd+Shift+X`) and install.
-- **From VSIX**: Download `leak-shield-1.2.0.vsix` from [Releases](https://github.com/AJ-Kaarthick/leak-shield/releases) and run `Extensions: Install from VSIX...`.
+- **VS Code Marketplace**: Search **Leak Shield** in the VS Code Extensions view (`Ctrl+Shift+X` / `Cmd+Shift+X`) to install the currently published Marketplace release.
+- **From a Local VSIX**: If you have `leak-shield-1.2.0.vsix` directly from the project owner (or built locally via `npm run build && npm run package`), run `Extensions: Install from VSIX...` in the Command Palette and select the `.vsix` file.
+- **GitHub Releases**: Download v1.2.0 from [Releases](https://github.com/AJ-Kaarthick/leak-shield/releases) only once a GitHub Release with the `.vsix` asset attached has been published.
 
 ### Development, Testing & Benchmarks
 
